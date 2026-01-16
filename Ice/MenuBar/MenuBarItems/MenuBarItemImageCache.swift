@@ -218,8 +218,17 @@ final class MenuBarItemImageCache: ObservableObject {
 
     /// Captures the images of the menu bar items in the given section and returns
     /// a dictionary containing the images, keyed by their menu bar item tags.
-    private func captureImages(for section: MenuBarSection.Name, scale: CGFloat, appState: AppState) async -> [MenuBarItemTag: CapturedImage] {
-        let items = await appState.itemManager.itemCache.managedItems(for: section)
+    private func captureImages(
+        for section: MenuBarSection.Name,
+        scale: CGFloat,
+        appState: AppState
+    ) async -> [MenuBarItemTag: CapturedImage] {
+        var items = await appState.itemManager.itemCache.managedItems(for: section)
+        // Include notch-hidden items when capturing for the hidden section.
+        if section == .hidden {
+            let notchHidden = await appState.itemManager.itemCache.notchHiddenItems
+            items = notchHidden + items
+        }
         let captureResult = await captureImages(of: items, scale: scale, appState: appState)
         if !captureResult.excluded.isEmpty {
             logger.error("Some items failed capture: \(captureResult.excluded, privacy: .public)")
@@ -329,7 +338,12 @@ final class MenuBarItemImageCache: ObservableObject {
         guard ScreenCapture.cachedCheckPermissions() else {
             return true
         }
-        let items = appState?.itemManager.itemCache[section] ?? []
+        var items = appState?.itemManager.itemCache[section] ?? []
+        // Include notch-hidden items when checking for the hidden section.
+        if section == .hidden {
+            let notchHidden = appState?.itemManager.itemCache.notchHiddenItems ?? []
+            items = notchHidden + items
+        }
         guard !items.isEmpty else {
             return false
         }

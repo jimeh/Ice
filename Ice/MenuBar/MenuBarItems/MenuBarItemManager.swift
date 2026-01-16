@@ -130,9 +130,17 @@ extension MenuBarItemManager {
         /// Storage for cached menu bar items, keyed by section.
         private var storage = [MenuBarSection.Name: [MenuBarItem]]()
 
+        /// Storage for menu bar items that are hidden behind the notch.
+        private var notchHiddenStorage = [MenuBarItem]()
+
         /// The identifier of the display with the active menu bar at
         /// the time this cache was created.
         let displayID: CGDirectDisplayID?
+
+        /// Items from the visible section that are hidden behind the notch.
+        var notchHiddenItems: [MenuBarItem] {
+            notchHiddenStorage
+        }
 
         /// The cached menu bar items as an array.
         var managedItems: [MenuBarItem] {
@@ -209,6 +217,11 @@ extension MenuBarItemManager {
             get { storage[section, default: []] }
             set { storage[section] = newValue }
         }
+
+        /// Adds a menu bar item that is hidden behind the notch.
+        mutating func addNotchHiddenItem(_ item: MenuBarItem) {
+            notchHiddenStorage.append(item)
+        }
     }
 
     /// A pair of control items, taken from a list of menu bar items
@@ -230,6 +243,9 @@ extension MenuBarItemManager {
     private struct CacheContext {
         let controlItems: ControlItemPair
 
+        /// The frame of the notch on the screen, if present.
+        let frameOfNotch: CGRect?
+
         var cache: ItemCache
         var temporarilyShownItems = [(MenuBarItem, MoveDestination)]()
         var shouldClearCachedItemWindowIDs = false
@@ -237,9 +253,14 @@ extension MenuBarItemManager {
         private(set) lazy var hiddenControlItemBounds = bestBounds(for: controlItems.hidden)
         private(set) lazy var alwaysHiddenControlItemBounds = controlItems.alwaysHidden.map(bestBounds)
 
-        init(controlItems: ControlItemPair, displayID: CGDirectDisplayID?) {
+        init(
+            controlItems: ControlItemPair,
+            displayID: CGDirectDisplayID?,
+            frameOfNotch: CGRect?
+        ) {
             self.controlItems = controlItems
             self.cache = ItemCache(displayID: displayID)
+            self.frameOfNotch = frameOfNotch
         }
 
         func bestBounds(for item: MenuBarItem) -> CGRect {
@@ -259,9 +280,23 @@ extension MenuBarItemManager {
             return true
         }
 
-        mutating func findSection(for item: MenuBarItem) -> MenuBarSection.Name? {
+        /// Returns whether the given item is hidden behind the notch.
+        func isHiddenByNotch(_ item: MenuBarItem, itemBounds: CGRect) -> Bool {
+            guard let frameOfNotch else {
+                return false
+            }
+            // Check if item bounds are behind/overlapping the notch
+            let isBehindNotch = itemBounds.maxX <= frameOfNotch.maxX
+            // Also check if item is marked as not on screen (macOS may hide it)
+            let isOffScreen = !item.isOnScreen
+            return isBehindNotch || isOffScreen
+        }
+
+        mutating func findSection(
+            for item: MenuBarItem
+        ) -> (section: MenuBarSection.Name, isNotchHidden: Bool)? {
             lazy var itemBounds = bestBounds(for: item)
-            return MenuBarSection.Name.allCases.first { section in
+            guard let section = MenuBarSection.Name.allCases.first(where: { section in
                 switch section {
                 case .visible:
                     return itemBounds.minX >= hiddenControlItemBounds.maxX
@@ -279,7 +314,13 @@ extension MenuBarItemManager {
                         return false
                     }
                 }
+            }) else {
+                return nil
             }
+
+            let isNotchHidden = section == .visible &&
+                isHiddenByNotch(item, itemBounds: itemBounds)
+            return (section, isNotchHidden)
         }
     }
 
@@ -288,9 +329,14 @@ extension MenuBarItemManager {
     private func uncheckedCacheItems(
         items: [MenuBarItem],
         controlItems: ControlItemPair,
-        displayID: CGDirectDisplayID?
+        displayID: CGDirectDisplayID?,
+        frameOfNotch: CGRect?
     ) async {
-        var context = CacheContext(controlItems: controlItems, displayID: displayID)
+        var context = CacheContext(
+            controlItems: controlItems,
+            displayID: displayID,
+            frameOfNotch: frameOfNotch
+        )
 
         for item in items where context.isValidForCaching(item) {
             if item.sourcePID == nil {
@@ -306,8 +352,12 @@ extension MenuBarItemManager {
                 continue
             }
 
-            if let section = context.findSection(for: item) {
-                context.cache[section].append(item)
+            if let (section, isNotchHidden) = context.findSection(for: item) {
+                if isNotchHidden {
+                    context.cache.addNotchHiddenItem(item)
+                } else {
+                    context.cache[section].append(item)
+                }
                 continue
             }
 
@@ -363,8 +413,23 @@ extension MenuBarItemManager {
                 return
             }
 
+            // Get notch frame from screen with active menu bar.
+            let frameOfNotch: CGRect? = {
+                guard let displayID else {
+                    return nil
+                }
+                return NSScreen.screens
+                    .first { $0.displayID == displayID }?
+                    .frameOfNotch
+            }()
+
             await enforceControlItemOrder(controlItems: controlItems)
-            await uncheckedCacheItems(items: items, controlItems: controlItems, displayID: displayID)
+            await uncheckedCacheItems(
+                items: items,
+                controlItems: controlItems,
+                displayID: displayID,
+                frameOfNotch: frameOfNotch
+            )
         }
     }
 

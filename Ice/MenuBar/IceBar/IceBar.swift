@@ -271,7 +271,13 @@ private struct IceBarContentView: View {
     let section: MenuBarSection.Name
 
     private var items: [MenuBarItem] {
-        itemManager.itemCache.managedItems(for: section)
+        var result = itemManager.itemCache.managedItems(for: section)
+        // Include notch-hidden items when showing the hidden section.
+        if section == .hidden {
+            let notchHidden = itemManager.itemCache.notchHiddenItems
+            result = notchHidden + result
+        }
+        return result
     }
 
     private var configuration: MenuBarAppearanceConfigurationV2 {

@@ -26,6 +26,11 @@ final class MenuBarItemManager: ObservableObject {
     /// Contexts for temporarily shown menu bar items.
     private var temporarilyShownItemContexts = [TemporarilyShownItemContext]()
 
+    /// Tags of items that are currently temporarily shown.
+    var temporarilyShownItemTags: Set<MenuBarItemTag> {
+        Set(temporarilyShownItemContexts.map { $0.tag })
+    }
+
     /// A timer for rehiding temporarily shown menu bar items.
     private var rehideTimer: Timer?
 
@@ -280,16 +285,19 @@ extension MenuBarItemManager {
             return true
         }
 
-        /// Returns whether the given item is hidden behind the notch.
-        func isHiddenByNotch(_ item: MenuBarItem, itemBounds: CGRect) -> Bool {
-            guard let frameOfNotch else {
-                return false
+        /// Returns whether the given visible item is off-screen (hidden by
+        /// notch or app menus).
+        func isOffScreen(_ item: MenuBarItem, itemBounds: CGRect) -> Bool {
+            // Item marked as not on screen by macOS (works for both notch and
+            // app menu overflow).
+            if !item.isOnScreen {
+                return true
             }
-            // Check if item bounds are behind/overlapping the notch
-            let isBehindNotch = itemBounds.maxX <= frameOfNotch.maxX
-            // Also check if item is marked as not on screen (macOS may hide it)
-            let isOffScreen = !item.isOnScreen
-            return isBehindNotch || isOffScreen
+            // Also check bounds-based detection for notch if available.
+            if let frameOfNotch, itemBounds.maxX <= frameOfNotch.maxX {
+                return true
+            }
+            return false
         }
 
         mutating func findSection(
@@ -318,9 +326,9 @@ extension MenuBarItemManager {
                 return nil
             }
 
-            let isNotchHidden = section == .visible &&
-                isHiddenByNotch(item, itemBounds: itemBounds)
-            return (section, isNotchHidden)
+            let isOffScreen = section == .visible &&
+                isOffScreen(item, itemBounds: itemBounds)
+            return (section, isOffScreen)
         }
     }
 
@@ -352,8 +360,8 @@ extension MenuBarItemManager {
                 continue
             }
 
-            if let (section, isNotchHidden) = context.findSection(for: item) {
-                if isNotchHidden {
+            if let (section, isOffScreen) = context.findSection(for: item) {
+                if isOffScreen {
                     context.cache.addNotchHiddenItem(item)
                 } else {
                     context.cache[section].append(item)
@@ -1435,11 +1443,6 @@ extension MenuBarItemManager {
             return
         }
 
-        guard let applicationMenuFrame = screen.getApplicationMenuFrame() else {
-            logger.error("No application menu frame, so not showing \(item.logString, privacy: .public)")
-            return
-        }
-
         var items = await MenuBarItem.getMenuBarItems(option: .activeSpace)
 
         guard let destination = getReturnDestination(for: item, in: items) else {
@@ -1453,7 +1456,17 @@ extension MenuBarItemManager {
         }
 
         let maxX: CGFloat = {
-            var maxX = applicationMenuFrame.maxX
+            // Start with application menu frame if available, otherwise use a
+            // reasonable default based on the screen's origin.
+            var maxX: CGFloat
+            if let applicationMenuFrame = screen.getApplicationMenuFrame() {
+                maxX = applicationMenuFrame.maxX
+            } else {
+                // Fallback: use 200pt from the left edge as a reasonable
+                // estimate for where app menus might end.
+                let displayBounds = CGDisplayBounds(screen.displayID)
+                maxX = displayBounds.origin.x + 200
+            }
             if let frameOfNotch = screen.frameOfNotch {
                 maxX = max(maxX, frameOfNotch.maxX + 30)
             }

@@ -62,6 +62,12 @@ final class MenuBarItemManager: ObservableObject {
     /// Pending task for retrying immediate rehide attempts.
     private var immediateRehideRetryTask: Task<Void, Never>?
 
+    /// Pending task for post-show visibility refresh.
+    private var temporaryVisibilityRefreshTask: Task<Void, Never>?
+
+    /// Delay before forced post-show visibility refresh.
+    private let temporaryVisibilityRefreshDelay: Duration = .milliseconds(200)
+
     /// Timestamp of the most recent menu bar item move operation.
     private var lastMoveOperationTimestamp: ContinuousClock.Instant?
 
@@ -187,6 +193,24 @@ final class MenuBarItemManager: ObservableObject {
                 matching: tags,
                 retryInterval: 1
             )
+        }
+    }
+
+    /// Runs a coalesced forced cache refresh after temporary-show moves.
+    private func scheduleTemporaryVisibilityRefresh() {
+        temporaryVisibilityRefreshTask?.cancel()
+        temporaryVisibilityRefreshTask = Task { [weak self] in
+            do {
+                guard let self else {
+                    return
+                }
+                try await Task.sleep(for: self.temporaryVisibilityRefreshDelay)
+                logger.debug("Running forced post-show visibility refresh")
+                await self.cacheItemsRegardless(allowRecentMove: true)
+                logger.debug("Finished forced post-show visibility refresh")
+            } catch {
+                self?.logger.debug("Cancelled/coalesced forced post-show visibility refresh")
+            }
         }
     }
 }
@@ -393,6 +417,15 @@ extension MenuBarItemManager {
 
     /// Context maintained during a menu bar item cache operation.
     private struct CacheContext {
+        /// Horizontal tolerance used when testing notch overlap.
+        private static let notchHorizontalTolerance: CGFloat = 6
+
+        /// Minimum overlap width required for notch occlusion.
+        private static let notchMinimumOverlapWidth: CGFloat = 8
+
+        /// Fraction of item width that must overlap the notch.
+        private static let notchMinimumOverlapFraction: CGFloat = 0.55
+
         let controlItems: ControlItemPair
 
         /// The frame of the notch on the screen, if present.
@@ -434,6 +467,47 @@ extension MenuBarItemManager {
             return true
         }
 
+        /// Returns notch horizontal range expanded by tolerance, if available.
+        func notchHorizontalRangeWithTolerance() -> ClosedRange<CGFloat>? {
+            guard let frameOfNotch else {
+                return nil
+            }
+            let minX = frameOfNotch.minX - Self.notchHorizontalTolerance
+            let maxX = frameOfNotch.maxX + Self.notchHorizontalTolerance
+            return minX...maxX
+        }
+
+        /// Returns horizontal overlap width between the item and notch range.
+        func notchOverlapWidth(itemBounds: CGRect) -> CGFloat {
+            guard let notchRange = notchHorizontalRangeWithTolerance() else {
+                return 0
+            }
+            return max(
+                0,
+                min(itemBounds.maxX, notchRange.upperBound) -
+                    max(itemBounds.minX, notchRange.lowerBound)
+            )
+        }
+
+        /// Returns whether the item horizontally overlaps the notch frame.
+        func overlapsNotchHorizontally(itemBounds: CGRect) -> Bool {
+            guard let notchRange = notchHorizontalRangeWithTolerance() else {
+                return false
+            }
+            let overlapWidth = notchOverlapWidth(itemBounds: itemBounds)
+            guard overlapWidth > 0 else {
+                return false
+            }
+            let requiredOverlap = max(
+                Self.notchMinimumOverlapWidth,
+                itemBounds.width * Self.notchMinimumOverlapFraction
+            )
+            let isItemCenterBehindNotch = itemBounds.midX > notchRange.lowerBound &&
+                itemBounds.midX < notchRange.upperBound
+            return overlapWidth >= requiredOverlap &&
+                isItemCenterBehindNotch
+        }
+
         /// Returns whether the given visible item is off-screen (hidden by
         /// notch or app menu overflow).
         func isOffScreen(_ item: MenuBarItem, itemBounds: CGRect) -> Bool {
@@ -442,8 +516,8 @@ extension MenuBarItemManager {
             if !item.isOnScreen {
                 return true
             }
-            // Also check whether the item overlaps the notch if available.
-            if let frameOfNotch, itemBounds.intersects(frameOfNotch) {
+            // Also check whether the item overlaps the notch horizontally.
+            if overlapsNotchHorizontally(itemBounds: itemBounds) {
                 return true
             }
             return false
@@ -507,10 +581,37 @@ extension MenuBarItemManager {
             let sectionInfo = context.findSection(for: item)
 
             if let temp = temporarilyShownItemContexts.first(where: { $0.tag == item.tag }) {
+                let tempItemBounds = context.bestBounds(for: item)
+                let notchRange = context.notchHorizontalRangeWithTolerance()
                 let isActivelyVisible = if let (section, isOffScreen) = sectionInfo {
                     section == .visible && !isOffScreen
                 } else {
+                    true
+                }
+                let isConfirmedNotActivelyVisible = if let (section, isOffScreen) = sectionInfo {
+                    section != .visible || isOffScreen
+                } else {
                     false
+                }
+                let isNotchOccluded = if let (section, isOffScreen) = sectionInfo {
+                    section == .visible &&
+                        isOffScreen &&
+                        item.isOnScreen &&
+                        context.overlapsNotchHorizontally(itemBounds: tempItemBounds)
+                } else {
+                    false
+                }
+                if isNotchOccluded, let notchRange {
+                    logger.debug(
+                        """
+                        Classified temporary item as off-screen due notch overlap \
+                        \(item.logString, privacy: .public) with itemX: \
+                        \(tempItemBounds.minX, privacy: .public)...\
+                        \(tempItemBounds.maxX, privacy: .public), notchX: \
+                        \(notchRange.lowerBound, privacy: .public)...\
+                        \(notchRange.upperBound, privacy: .public)
+                        """
+                    )
                 }
 
                 switch temp.originSection {
@@ -523,7 +624,19 @@ extension MenuBarItemManager {
                     } else {
                         // If a hidden-origin item gets pushed off-screen, rehide it
                         // immediately rather than showing it as far-left overflow.
-                        queuedImmediateTags.insert(temp.tag)
+                        let didQueue = queuedImmediateTags.insert(temp.tag).inserted
+                        if didQueue, isNotchOccluded, let notchRange {
+                            logger.debug(
+                                """
+                                Queued immediate rehide for notch-occluded temporary item: \
+                                \(item.logString, privacy: .public), itemX: \
+                                \(tempItemBounds.minX, privacy: .public)...\
+                                \(tempItemBounds.maxX, privacy: .public), notchX: \
+                                \(notchRange.lowerBound, privacy: .public)...\
+                                \(notchRange.upperBound, privacy: .public)
+                                """
+                            )
+                        }
                     }
                     suppressedTempTags.insert(temp.tag)
                     continue
@@ -534,6 +647,38 @@ extension MenuBarItemManager {
                         activeVisibleTempTags.insert(temp.tag)
                         suppressedTempTags.insert(temp.tag)
                         continue
+                    }
+                    if !isConfirmedNotActivelyVisible {
+                        logger.debug(
+                            """
+                            Holding visible-origin temporary item suppressed due \
+                            unconfirmed visibility state: \
+                            \(item.logString, privacy: .public)
+                            """
+                        )
+                        suppressedTempTags.insert(temp.tag)
+                        continue
+                    }
+                    if isNotchOccluded, let notchRange {
+                        logger.debug(
+                            """
+                            Visible-origin temporary item transitioned behind notch and \
+                            will return to normal cache classification: \
+                            \(item.logString, privacy: .public), itemX: \
+                            \(tempItemBounds.minX, privacy: .public)...\
+                            \(tempItemBounds.maxX, privacy: .public), notchX: \
+                            \(notchRange.lowerBound, privacy: .public)...\
+                            \(notchRange.upperBound, privacy: .public)
+                            """
+                        )
+                    } else {
+                        logger.debug(
+                            """
+                            Visible-origin temporary item is no longer actively visible \
+                            and will return to normal cache classification: \
+                            \(item.logString, privacy: .public)
+                            """
+                        )
                     }
                     // Visible-origin temp items that are no longer visible should
                     // be treated as normal off-screen/hidden items and shown in IceBar.
@@ -586,15 +731,21 @@ extension MenuBarItemManager {
     /// Before caching, this method ensures that the control items for
     /// the hidden and always-hidden sections are correctly ordered,
     /// arranging them into valid positions if needed.
-    func cacheItemsRegardless(_ currentItemWindowIDs: [CGWindowID]? = nil) async {
+    func cacheItemsRegardless(
+        _ currentItemWindowIDs: [CGWindowID]? = nil,
+        allowRecentMove: Bool = false
+    ) async {
         await cacheActor.runCacheTask { [weak self] in
             guard let self else {
                 return
             }
 
-            guard !lastMoveOperationOccurred(within: .seconds(1)) else {
+            guard allowRecentMove || !lastMoveOperationOccurred(within: .seconds(1)) else {
                 logger.debug("Skipping menu bar item cache due to recent item movement")
                 return
+            }
+            if allowRecentMove {
+                logger.debug("Bypassing recent-move cache skip for forced refresh")
             }
 
             let displayID = Bridging.getActiveMenuBarDisplayID()
@@ -1605,6 +1756,179 @@ extension MenuBarItemManager {
         return nil
     }
 
+    /// Returns the minimum allowed x-position for the left edge of a
+    /// temporarily shown item.
+    private func temporaryShowLeftBoundary(for screen: NSScreen) -> CGFloat {
+        var boundary: CGFloat
+        if let applicationMenuFrame = screen.getApplicationMenuFrame() {
+            boundary = applicationMenuFrame.maxX
+        } else {
+            // Fallback: use 200pt from the left edge as a reasonable estimate
+            // for where app menus might end.
+            let displayBounds = CGDisplayBounds(screen.displayID)
+            boundary = displayBounds.origin.x + 200
+        }
+        if let frameOfNotch = screen.frameOfNotch {
+            boundary = max(boundary, frameOfNotch.maxX + 30)
+        }
+        return boundary + 8
+    }
+
+    /// Returns the target item to place a temporarily shown item to the left
+    /// of, ensuring it should remain clear of app menu/notch boundaries.
+    private func temporaryShowTargetItem(
+        for item: MenuBarItem,
+        in items: [MenuBarItem],
+        on screen: NSScreen
+    ) -> MenuBarItem? {
+        let itemWidth = bestBounds(for: item).width
+        let leftBoundary = temporaryShowLeftBoundary(for: screen)
+
+        let candidates = items
+            .compactMap { candidate -> (item: MenuBarItem, minX: CGFloat)? in
+                guard
+                    candidate.tag != item.tag,
+                    candidate.isOnScreen,
+                    candidate.canBeHidden
+                else {
+                    return nil
+                }
+                return (item: candidate, minX: bestBounds(for: candidate).minX)
+            }
+            .sorted { $0.minX < $1.minX }
+
+        return candidates
+            .first { candidate in
+                let projectedMinX = candidate.minX - itemWidth
+                return projectedMinX >= leftBoundary
+            }?
+            .item
+    }
+
+    /// Returns the best available bounds for the given item.
+    private func bestBounds(for item: MenuBarItem) -> CGRect {
+        Bridging.getWindowBounds(for: item.windowID) ?? item.bounds
+    }
+
+    /// Returns the current section of the given item in the current
+    /// menu bar ordering.
+    private func section(
+        of item: MenuBarItem,
+        in items: [MenuBarItem]
+    ) -> MenuBarSection.Name? {
+        guard let hiddenControlItem = items.first(matching: .hiddenControlItem) else {
+            return nil
+        }
+
+        let itemBounds = bestBounds(for: item)
+        let hiddenBounds = bestBounds(for: hiddenControlItem)
+
+        if itemBounds.minX >= hiddenBounds.maxX {
+            return .visible
+        }
+
+        if let alwaysHiddenControlItem = items.first(matching: .alwaysHiddenControlItem) {
+            let alwaysHiddenBounds = bestBounds(for: alwaysHiddenControlItem)
+            if itemBounds.maxX <= hiddenBounds.minX &&
+                itemBounds.minX >= alwaysHiddenBounds.maxX
+            {
+                return .hidden
+            }
+            if itemBounds.maxX <= alwaysHiddenBounds.minX {
+                return .alwaysHidden
+            }
+        } else if itemBounds.maxX <= hiddenBounds.minX {
+            return .hidden
+        }
+
+        return nil
+    }
+
+    /// Returns a fallback destination that guarantees placement in the
+    /// specified section, without relying on stale neighbor anchors.
+    private func fallbackDestination(
+        for section: MenuBarSection.Name,
+        in items: [MenuBarItem]
+    ) -> MoveDestination? {
+        switch section {
+        case .visible:
+            guard let hiddenControlItem = items.first(matching: .hiddenControlItem) else {
+                return nil
+            }
+            return .rightOfItem(hiddenControlItem)
+        case .hidden:
+            guard let hiddenControlItem = items.first(matching: .hiddenControlItem) else {
+                return nil
+            }
+            return .leftOfItem(hiddenControlItem)
+        case .alwaysHidden:
+            if let alwaysHiddenControlItem = items.first(matching: .alwaysHiddenControlItem) {
+                return .leftOfItem(alwaysHiddenControlItem)
+            }
+            guard let hiddenControlItem = items.first(matching: .hiddenControlItem) else {
+                return nil
+            }
+            return .leftOfItem(hiddenControlItem)
+        }
+    }
+
+    /// Ensures that an item that originated in a hidden section does not
+    /// remain misplaced after temporary rehide operations.
+    private func ensureItemInOriginSection(
+        _ item: MenuBarItem,
+        originSection: MenuBarSection.Name
+    ) async throws {
+        guard originSection != .visible else {
+            return
+        }
+
+        var items = await MenuBarItem.getMenuBarItems(option: .activeSpace)
+        guard let currentItem = items.first(matching: item.tag) else {
+            throw EventError.cannotComplete
+        }
+        guard let currentSection = section(of: currentItem, in: items) else {
+            logger.warning(
+                """
+                Could not verify section for temporarily shown item after rehide: \
+                \(item.logString, privacy: .public)
+                """
+            )
+            throw EventError.cannotComplete
+        }
+        guard currentSection != originSection else {
+            return
+        }
+        guard let fallback = fallbackDestination(for: originSection, in: items) else {
+            throw EventError.cannotComplete
+        }
+
+        logger.warning(
+            """
+            Correcting misplaced temporary item after rehide: \
+            \(item.logString, privacy: .public), expected: \
+            \(originSection.logString, privacy: .public), actual: \
+            \(currentSection.logString, privacy: .public)
+            """
+        )
+
+        try await move(item: currentItem, to: fallback)
+
+        items = await MenuBarItem.getMenuBarItems(option: .activeSpace)
+        guard
+            let updatedItem = items.first(matching: item.tag),
+            section(of: updatedItem, in: items) == originSection
+        else {
+            logger.error(
+                """
+                Failed to restore temporary item to origin section: \
+                \(item.logString, privacy: .public), expected: \
+                \(originSection.logString, privacy: .public)
+                """
+            )
+            throw EventError.cannotComplete
+        }
+    }
+
     /// Schedules a timer for the given interval that rehides the
     /// temporarily shown items when fired.
     private func runRehideTimer(for interval: TimeInterval? = nil) {
@@ -1658,33 +1982,7 @@ extension MenuBarItemManager {
             items.removeSubrange(...index)
         }
 
-        let maxX: CGFloat = {
-            // Start with application menu frame if available, otherwise use a
-            // reasonable default based on the screen's origin.
-            var maxX: CGFloat
-            if let applicationMenuFrame = screen.getApplicationMenuFrame() {
-                maxX = applicationMenuFrame.maxX
-            } else {
-                // Fallback: use 200pt from the left edge as a reasonable
-                // estimate for where app menus might end.
-                let displayBounds = CGDisplayBounds(screen.displayID)
-                maxX = displayBounds.origin.x + 200
-            }
-            if let frameOfNotch = screen.frameOfNotch {
-                maxX = max(maxX, frameOfNotch.maxX + 30)
-            }
-            return maxX + item.bounds.width
-        }()
-
-        // Remove items until we have enough room to show this item.
-        items.trimPrefix { item in
-            if item.isOnScreen && item.canBeHidden {
-                return item.bounds.minX <= maxX
-            }
-            return true
-        }
-
-        guard let targetItem = items.first else {
+        guard let targetItem = temporaryShowTargetItem(for: item, in: items, on: screen) else {
             logger.warning("Not enough room to show \(item.logString, privacy: .public)")
             let alert = NSAlert()
             alert.messageText = "Not enough room to show \"\(item.displayName)\""
@@ -1721,6 +2019,7 @@ extension MenuBarItemManager {
 
         immediateRehideTags.remove(item.tag)
         activeTemporarilyShownTags.insert(item.tag)
+        scheduleTemporaryVisibilityRefresh()
 
         rehideTimer?.invalidate()
         defer {
@@ -1885,6 +2184,10 @@ extension MenuBarItemManager {
                     throw EventError.cannotComplete
                 }
                 try await move(item: item, to: context.returnDestination)
+                try await ensureItemInOriginSection(
+                    item,
+                    originSection: context.originSection
+                )
                 context.rehideAttempts = 0
                 rehideInFlightTags.remove(context.tag)
                 immediateRehideTags.remove(context.tag)

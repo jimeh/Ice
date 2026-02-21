@@ -221,11 +221,10 @@ final class MenuBarItemImageCache: ObservableObject {
         in section: MenuBarSection.Name,
         from itemCache: MenuBarItemManager.ItemCache
     ) -> [MenuBarItem] {
-        var items = itemCache.managedItems(for: section)
         if section == .hidden {
-            items = itemCache.offScreenItems + items
+            return itemCache.hiddenItemsIncludingOffScreen()
         }
-        return items
+        return itemCache.managedItems(for: section)
     }
 
     /// Captures the given menu bar items and returns a dictionary containing the
@@ -351,12 +350,12 @@ final class MenuBarItemImageCache: ObservableObject {
         guard ScreenCapture.cachedCheckPermissions() else {
             return true
         }
-        var items = appState?.itemManager.itemCache[section] ?? []
-        // Include off-screen overflow items when checking for the hidden
-        // section.
+        let itemCache = appState?.itemManager.itemCache
+        let items: [MenuBarItem]
         if section == .hidden {
-            let offScreen = appState?.itemManager.itemCache.offScreenItems ?? []
-            items = offScreen + items
+            items = itemCache?.hiddenItemsIncludingOffScreen() ?? []
+        } else {
+            items = itemCache?.managedItems(for: section) ?? []
         }
         guard !items.isEmpty else {
             return false

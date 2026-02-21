@@ -271,20 +271,20 @@ private struct IceBarContentView: View {
     let section: MenuBarSection.Name
 
     private var items: [MenuBarItem] {
-        var result = itemManager.itemCache.managedItems(for: section)
-        // Include off-screen items when showing the hidden section.
+        let result: [MenuBarItem]
         if section == .hidden {
-            let offScreen = itemManager.itemCache.offScreenItems
-            result = offScreen + result
+            result = itemManager.itemCache.hiddenItemsIncludingOffScreen()
+        } else {
+            result = itemManager.itemCache.managedItems(for: section)
         }
+
         // Exclude items that are currently temporarily shown in the menu bar.
         let tempShownTags = itemManager.temporarilyShownItemTags
         return result.filter { !tempShownTags.contains($0.tag) }
     }
 
     private var hasCachedItems: Bool {
-        !itemManager.itemCache.managedItems.isEmpty ||
-        !itemManager.itemCache.offScreenItems.isEmpty
+        itemManager.itemCache.hasDisplayableItems
     }
 
     private var configuration: MenuBarAppearanceConfigurationV2 {

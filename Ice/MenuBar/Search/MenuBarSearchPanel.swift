@@ -195,7 +195,7 @@ private struct MenuBarSearchContentView: View {
     let closePanel: () -> Void
 
     private var hasItems: Bool {
-        !itemManager.itemCache.managedItems.isEmpty
+        itemManager.itemCache.hasDisplayableItems
     }
 
     private var bottomBarPadding: CGFloat {
@@ -320,7 +320,14 @@ private struct MenuBarSearchContentView: View {
                 }
                 items.append(SearchItem(headerItem, name.displayString))
 
-                for item in itemManager.itemCache.managedItems(for: name).reversed() {
+                let sectionItems: [MenuBarItem]
+                if name == .visible {
+                    sectionItems = itemManager.itemCache.visibleItemsIncludingOffScreen()
+                } else {
+                    sectionItems = itemManager.itemCache.managedItems(for: name)
+                }
+
+                for item in sectionItems.reversed() {
                     let listItem = ListItem.item(id: .item(item.tag)) {
                         performAction(for: item)
                     } content: {
@@ -367,7 +374,7 @@ private struct MenuBarSearchContentView: View {
     private func menuBarItem(for selection: MenuBarSearchModel.ItemID) -> MenuBarItem? {
         switch selection {
         case .item(let tag):
-            return itemManager.itemCache.managedItems.first(matching: tag)
+            return itemManager.itemCache.allItemsIncludingOffScreen.first(matching: tag)
         case .header:
             return nil
         }

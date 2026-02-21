@@ -24,12 +24,14 @@ final class MenuBarItemManager: ObservableObject {
     private let cacheActor = CacheActor()
 
     /// Contexts for temporarily shown menu bar items.
-    private var temporarilyShownItemContexts = [TemporarilyShownItemContext]()
+    private var temporarilyShownItemContexts = [TemporarilyShownItemContext]() {
+        didSet {
+            temporarilyShownItemTags = Set(temporarilyShownItemContexts.map(\.tag))
+        }
+    }
 
     /// Tags of items that are currently temporarily shown.
-    var temporarilyShownItemTags: Set<MenuBarItemTag> {
-        Set(temporarilyShownItemContexts.map { $0.tag })
-    }
+    @Published private(set) var temporarilyShownItemTags = Set<MenuBarItemTag>()
 
     /// A timer for rehiding temporarily shown menu bar items.
     private var rehideTimer: Timer?
@@ -132,6 +134,12 @@ extension MenuBarItemManager {
 
     /// Cache for menu bar items.
     struct ItemCache: Hashable {
+        /// Address of a menu bar item in cache storage.
+        private enum CacheAddress {
+            case section(MenuBarSection.Name, Int)
+            case offScreen(Int)
+        }
+
         /// Storage for cached menu bar items, keyed by section.
         private var storage = [MenuBarSection.Name: [MenuBarItem]]()
 
@@ -148,6 +156,11 @@ extension MenuBarItemManager {
             offScreenStorage
         }
 
+        /// Returns whether the cache has items that can be displayed.
+        var hasDisplayableItems: Bool {
+            !managedItems.isEmpty || !offScreenItems.isEmpty
+        }
+
         /// The cached menu bar items as an array.
         var managedItems: [MenuBarItem] {
             MenuBarSection.Name.allCases.reduce(into: []) { result, section in
@@ -156,6 +169,14 @@ extension MenuBarItemManager {
                 }
                 result.append(contentsOf: items)
             }
+        }
+
+        /// The cached menu bar items as an array, including off-screen
+        /// overflow items.
+        var allItemsIncludingOffScreen: [MenuBarItem] {
+            visibleItemsIncludingOffScreen() +
+                managedItems(for: .hidden) +
+                managedItems(for: .alwaysHidden)
         }
 
         /// Creates a cache with the given display identifier.
@@ -169,16 +190,43 @@ extension MenuBarItemManager {
             self[section]
         }
 
+        /// Returns visible section items, including off-screen overflow
+        /// items at the start.
+        func visibleItemsIncludingOffScreen() -> [MenuBarItem] {
+            offScreenStorage + managedItems(for: .visible)
+        }
+
+        /// Returns hidden section items, including off-screen overflow
+        /// items at the start.
+        func hiddenItemsIncludingOffScreen() -> [MenuBarItem] {
+            offScreenStorage + managedItems(for: .hidden)
+        }
+
         /// Returns the address for the menu bar item with the given tag,
         /// if it exists in the cache.
-        func address(for tag: MenuBarItemTag) -> (section: MenuBarSection.Name, index: Int)? {
-            for (section, items) in storage {
-                guard let index = items.firstIndex(matching: tag) else {
+        private func address(for tag: MenuBarItemTag) -> CacheAddress? {
+            for section in MenuBarSection.Name.allCases {
+                guard let index = self[section].firstIndex(matching: tag) else {
                     continue
                 }
-                return (section, index)
+                return .section(section, index)
             }
-            return nil
+            guard let index = offScreenStorage.firstIndex(matching: tag) else {
+                return nil
+            }
+            return .offScreen(index)
+        }
+
+        /// Returns the address with an index incremented by one.
+        private func incrementedAddress(_ address: CacheAddress) -> CacheAddress {
+            switch address {
+            case .section(let section, let index):
+                let range = self[section].startIndex...self[section].endIndex
+                return .section(section, (index + 1).clamped(to: range))
+            case .offScreen(let index):
+                let range = offScreenStorage.startIndex...offScreenStorage.endIndex
+                return .offScreen((index + 1).clamped(to: range))
+            }
         }
 
         /// Inserts the given menu bar item into the cache at the specified
@@ -206,16 +254,20 @@ extension MenuBarItemManager {
                 return
             }
 
-            guard case (let section, var index)? = address(for: targetTag) else {
+            guard var address = address(for: targetTag) else {
                 return
             }
 
             if case .rightOfItem = destination {
-                let range = self[section].startIndex...self[section].endIndex
-                index = (index + 1).clamped(to: range)
+                address = incrementedAddress(address)
             }
 
-            self[section].insert(item, at: index)
+            switch address {
+            case .section(let section, let index):
+                self[section].insert(item, at: index)
+            case .offScreen(let index):
+                offScreenStorage.insert(item, at: index)
+            }
         }
 
         /// Accesses the items in the given section.

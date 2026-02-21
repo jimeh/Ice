@@ -26,7 +26,14 @@ final class MenuBarItemManager: ObservableObject {
     /// Contexts for temporarily shown menu bar items.
     private var temporarilyShownItemContexts = [TemporarilyShownItemContext]() {
         didSet {
-            temporarilyShownItemTags = Set(temporarilyShownItemContexts.map(\.tag))
+            syncTemporarilyShownItemTags()
+        }
+    }
+
+    /// Tags currently being rehidden after temporary display.
+    private var rehideInFlightTags = Set<MenuBarItemTag>() {
+        didSet {
+            syncTemporarilyShownItemTags()
         }
     }
 
@@ -94,6 +101,12 @@ final class MenuBarItemManager: ObservableObject {
             return false
         }
         return timestamp.duration(to: .now) <= duration
+    }
+
+    /// Synchronizes published temporary item tags.
+    private func syncTemporarilyShownItemTags() {
+        temporarilyShownItemTags = Set(temporarilyShownItemContexts.map(\.tag))
+            .union(rehideInFlightTags)
     }
 }
 
@@ -348,8 +361,8 @@ extension MenuBarItemManager {
             if !item.isOnScreen {
                 return true
             }
-            // Also check bounds-based detection for notch if available.
-            if let frameOfNotch, itemBounds.maxX <= frameOfNotch.maxX {
+            // Also check whether the item overlaps the notch if available.
+            if let frameOfNotch, itemBounds.intersects(frameOfNotch) {
                 return true
             }
             return false
@@ -1608,7 +1621,12 @@ extension MenuBarItemManager {
         }
 
         var currentContexts = temporarilyShownItemContexts
+        let currentTags = Set(currentContexts.map(\.tag))
+        rehideInFlightTags.formUnion(currentTags)
         temporarilyShownItemContexts.removeAll()
+        defer {
+            rehideInFlightTags.subtract(currentTags)
+        }
 
         let items = await MenuBarItem.getMenuBarItems(option: .activeSpace)
         var failedContexts = [TemporarilyShownItemContext]()
@@ -1633,6 +1651,7 @@ extension MenuBarItemManager {
             }
             do {
                 try await move(item: item, to: context.returnDestination)
+                rehideInFlightTags.remove(context.tag)
             } catch {
                 context.rehideAttempts += 1
                 logger.warning(
@@ -1679,6 +1698,7 @@ extension MenuBarItemManager {
             )
             temporarilyShownItemContexts.remove(at: index)
         }
+        rehideInFlightTags.remove(tag)
     }
 }
 

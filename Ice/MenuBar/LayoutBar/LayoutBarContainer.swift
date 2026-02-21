@@ -88,7 +88,7 @@ final class LayoutBarContainer: NSView {
                     var items = cache.managedItems(for: section)
                     // Include off-screen items at the start of the visible section.
                     if section == .visible {
-                        items = cache.notchHiddenItems + items
+                        items = cache.offScreenItems + items
                     }
                     setArrangedViews(items: items)
                 }

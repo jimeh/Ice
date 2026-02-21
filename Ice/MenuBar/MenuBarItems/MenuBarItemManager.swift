@@ -135,16 +135,17 @@ extension MenuBarItemManager {
         /// Storage for cached menu bar items, keyed by section.
         private var storage = [MenuBarSection.Name: [MenuBarItem]]()
 
-        /// Storage for menu bar items that are hidden behind the notch.
-        private var notchHiddenStorage = [MenuBarItem]()
+        /// Storage for off-screen overflow menu bar items from the visible
+        /// section.
+        private var offScreenStorage = [MenuBarItem]()
 
         /// The identifier of the display with the active menu bar at
         /// the time this cache was created.
         let displayID: CGDirectDisplayID?
 
-        /// Items from the visible section that are hidden behind the notch.
-        var notchHiddenItems: [MenuBarItem] {
-            notchHiddenStorage
+        /// Off-screen overflow items from the visible section.
+        var offScreenItems: [MenuBarItem] {
+            offScreenStorage
         }
 
         /// The cached menu bar items as an array.
@@ -223,9 +224,9 @@ extension MenuBarItemManager {
             set { storage[section] = newValue }
         }
 
-        /// Adds a menu bar item that is hidden behind the notch.
-        mutating func addNotchHiddenItem(_ item: MenuBarItem) {
-            notchHiddenStorage.append(item)
+        /// Adds an off-screen overflow menu bar item.
+        mutating func addOffScreenItem(_ item: MenuBarItem) {
+            offScreenStorage.append(item)
         }
     }
 
@@ -249,6 +250,8 @@ extension MenuBarItemManager {
         let controlItems: ControlItemPair
 
         /// The frame of the notch on the screen, if present.
+        ///
+        /// Used as one signal for determining whether an item is off-screen.
         let frameOfNotch: CGRect?
 
         var cache: ItemCache
@@ -286,7 +289,7 @@ extension MenuBarItemManager {
         }
 
         /// Returns whether the given visible item is off-screen (hidden by
-        /// notch or app menus).
+        /// notch or app menu overflow).
         func isOffScreen(_ item: MenuBarItem, itemBounds: CGRect) -> Bool {
             // Item marked as not on screen by macOS (works for both notch and
             // app menu overflow).
@@ -302,7 +305,7 @@ extension MenuBarItemManager {
 
         mutating func findSection(
             for item: MenuBarItem
-        ) -> (section: MenuBarSection.Name, isNotchHidden: Bool)? {
+        ) -> (section: MenuBarSection.Name, isOffScreen: Bool)? {
             lazy var itemBounds = bestBounds(for: item)
             guard let section = MenuBarSection.Name.allCases.first(where: { section in
                 switch section {
@@ -362,7 +365,7 @@ extension MenuBarItemManager {
 
             if let (section, isOffScreen) = context.findSection(for: item) {
                 if isOffScreen {
-                    context.cache.addNotchHiddenItem(item)
+                    context.cache.addOffScreenItem(item)
                 } else {
                     context.cache[section].append(item)
                 }

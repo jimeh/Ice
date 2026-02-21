@@ -216,19 +216,25 @@ final class MenuBarItemImageCache: ObservableObject {
         return individualResult
     }
 
-    /// Captures the images of the menu bar items in the given section and returns
-    /// a dictionary containing the images, keyed by their menu bar item tags.
-    private func captureImages(
-        for section: MenuBarSection.Name,
+    /// Returns cached menu bar items to capture for the given section.
+    private func cachedItemsForCapture(
+        in section: MenuBarSection.Name,
+        from itemCache: MenuBarItemManager.ItemCache
+    ) -> [MenuBarItem] {
+        var items = itemCache.managedItems(for: section)
+        if section == .hidden {
+            items = itemCache.offScreenItems + items
+        }
+        return items
+    }
+
+    /// Captures the given menu bar items and returns a dictionary containing the
+    /// images, keyed by their menu bar item tags.
+    private func captureSectionImages(
+        _ items: [MenuBarItem],
         scale: CGFloat,
         appState: AppState
     ) async -> [MenuBarItemTag: CapturedImage] {
-        var items = await appState.itemManager.itemCache.managedItems(for: section)
-        // Include notch-hidden items when capturing for the hidden section.
-        if section == .hidden {
-            let notchHidden = await appState.itemManager.itemCache.notchHiddenItems
-            items = notchHidden + items
-        }
         let captureResult = await captureImages(of: items, scale: scale, appState: appState)
         if !captureResult.excluded.isEmpty {
             logger.error("Some items failed capture: \(captureResult.excluded, privacy: .public)")
@@ -259,11 +265,18 @@ final class MenuBarItemImageCache: ObservableObject {
         var newImages = [MenuBarItemTag: CapturedImage]()
 
         for section in sections {
-            guard await !appState.itemManager.itemCache[section].isEmpty else {
+            let itemCache = await appState.itemManager.itemCache
+            let items = cachedItemsForCapture(in: section, from: itemCache)
+
+            guard !items.isEmpty else {
                 continue
             }
 
-            let sectionImages = await captureImages(for: section, scale: scale, appState: appState)
+            let sectionImages = await captureSectionImages(
+                items,
+                scale: scale,
+                appState: appState
+            )
 
             guard !sectionImages.isEmpty else {
                 logger.warning("Failed item image cache for \(section.logString, privacy: .public)")
@@ -339,10 +352,11 @@ final class MenuBarItemImageCache: ObservableObject {
             return true
         }
         var items = appState?.itemManager.itemCache[section] ?? []
-        // Include notch-hidden items when checking for the hidden section.
+        // Include off-screen overflow items when checking for the hidden
+        // section.
         if section == .hidden {
-            let notchHidden = appState?.itemManager.itemCache.notchHiddenItems ?? []
-            items = notchHidden + items
+            let offScreen = appState?.itemManager.itemCache.offScreenItems ?? []
+            items = offScreen + items
         }
         guard !items.isEmpty else {
             return false

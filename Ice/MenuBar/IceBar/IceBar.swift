@@ -274,12 +274,17 @@ private struct IceBarContentView: View {
         var result = itemManager.itemCache.managedItems(for: section)
         // Include off-screen items when showing the hidden section.
         if section == .hidden {
-            let offScreen = itemManager.itemCache.notchHiddenItems
+            let offScreen = itemManager.itemCache.offScreenItems
             result = offScreen + result
         }
         // Exclude items that are currently temporarily shown in the menu bar.
         let tempShownTags = itemManager.temporarilyShownItemTags
         return result.filter { !tempShownTags.contains($0.tag) }
+    }
+
+    private var hasCachedItems: Bool {
+        !itemManager.itemCache.managedItems.isEmpty ||
+        !itemManager.itemCache.offScreenItems.isEmpty
     }
 
     private var configuration: MenuBarAppearanceConfigurationV2 {
@@ -369,7 +374,7 @@ private struct IceBarContentView: View {
         } else if menuBarManager.isMenuBarHiddenBySystemUserDefaults {
             Text("Ice cannot display menu bar items for automatically hidden menu bars")
                 .padding(.horizontal, 10)
-        } else if itemManager.itemCache.managedItems.isEmpty {
+        } else if !hasCachedItems {
             HStack {
                 Text("Loading menu bar items…")
                 ProgressView()

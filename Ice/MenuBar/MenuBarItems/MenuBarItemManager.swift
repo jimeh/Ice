@@ -37,11 +37,30 @@ final class MenuBarItemManager: ObservableObject {
         }
     }
 
+    /// Tags for temporarily shown items that should currently be suppressed
+    /// from IceBar because they are shown in the menu bar or waiting
+    /// immediate rehide.
+    private var activeTemporarilyShownTags = Set<MenuBarItemTag>() {
+        didSet {
+            syncTemporarilyShownItemTags()
+        }
+    }
+
+    /// Tags queued for immediate rehide.
+    private var immediateRehideTags = Set<MenuBarItemTag>()
+
+    /// A Boolean value that indicates whether a temporary rehide operation
+    /// is currently running.
+    private var isRehidingTemporarilyShownItems = false
+
     /// Tags of items that are currently temporarily shown.
     @Published private(set) var temporarilyShownItemTags = Set<MenuBarItemTag>()
 
     /// A timer for rehiding temporarily shown menu bar items.
     private var rehideTimer: Timer?
+
+    /// Pending task for retrying immediate rehide attempts.
+    private var immediateRehideRetryTask: Task<Void, Never>?
 
     /// Timestamp of the most recent menu bar item move operation.
     private var lastMoveOperationTimestamp: ContinuousClock.Instant?
@@ -105,8 +124,70 @@ final class MenuBarItemManager: ObservableObject {
 
     /// Synchronizes published temporary item tags.
     private func syncTemporarilyShownItemTags() {
-        temporarilyShownItemTags = Set(temporarilyShownItemContexts.map(\.tag))
-            .union(rehideInFlightTags)
+        temporarilyShownItemTags = activeTemporarilyShownTags.union(rehideInFlightTags)
+    }
+
+    /// Returns the section where a temporarily shown item originated.
+    private func temporaryOriginSection(for tag: MenuBarItemTag) -> MenuBarSection.Name {
+        if itemCache[.hidden].firstIndex(matching: tag) != nil {
+            return .hidden
+        }
+        if itemCache[.alwaysHidden].firstIndex(matching: tag) != nil {
+            return .alwaysHidden
+        }
+        if itemCache[.visible].firstIndex(matching: tag) != nil {
+            return .visible
+        }
+        if itemCache.offScreenItems.firstIndex(matching: tag) != nil {
+            return .visible
+        }
+        return .visible
+    }
+
+    /// Schedules immediate rehide processing for queued tags.
+    private func scheduleImmediateRehideIfNeeded(after delay: Duration? = nil) {
+        guard !immediateRehideTags.isEmpty else {
+            immediateRehideRetryTask?.cancel()
+            immediateRehideRetryTask = nil
+            return
+        }
+        guard !isRehidingTemporarilyShownItems else {
+            return
+        }
+
+        let tags = immediateRehideTags
+
+        if let delay {
+            immediateRehideRetryTask?.cancel()
+            immediateRehideRetryTask = Task { [weak self] in
+                do {
+                    try await Task.sleep(for: delay)
+                } catch {
+                    return
+                }
+                guard let self else {
+                    return
+                }
+                await self.rehideTemporarilyShownItems(
+                    matching: tags,
+                    retryInterval: 1
+                )
+            }
+            return
+        }
+
+        immediateRehideRetryTask?.cancel()
+        immediateRehideRetryTask = nil
+
+        Task { [weak self] in
+            guard let self else {
+                return
+            }
+            await self.rehideTemporarilyShownItems(
+                matching: tags,
+                retryInterval: 1
+            )
+        }
     }
 }
 
@@ -413,6 +494,9 @@ extension MenuBarItemManager {
             displayID: displayID,
             frameOfNotch: frameOfNotch
         )
+        var suppressedTempTags = Set<MenuBarItemTag>()
+        var activeVisibleTempTags = Set<MenuBarItemTag>()
+        var queuedImmediateTags = Set<MenuBarItemTag>()
 
         for item in items where context.isValidForCaching(item) {
             if item.sourcePID == nil {
@@ -420,15 +504,43 @@ extension MenuBarItemManager {
                 context.shouldClearCachedItemWindowIDs = true
             }
 
+            let sectionInfo = context.findSection(for: item)
+
             if let temp = temporarilyShownItemContexts.first(where: { $0.tag == item.tag }) {
-                // Cache temporarily shown items as if they were in their original locations.
-                // Keep track of them separately and use their return destinations to insert
-                // them into the cache once all other items have been handled.
-                context.temporarilyShownItems.append((item, temp.returnDestination))
-                continue
+                let isActivelyVisible = if let (section, isOffScreen) = sectionInfo {
+                    section == .visible && !isOffScreen
+                } else {
+                    false
+                }
+
+                switch temp.originSection {
+                case .hidden, .alwaysHidden:
+                    if isActivelyVisible {
+                        // Keep temporarily shown items in their original locations
+                        // while they are still visibly shown in the menu bar.
+                        context.temporarilyShownItems.append((item, temp.returnDestination))
+                        activeVisibleTempTags.insert(temp.tag)
+                    } else {
+                        // If a hidden-origin item gets pushed off-screen, rehide it
+                        // immediately rather than showing it as far-left overflow.
+                        queuedImmediateTags.insert(temp.tag)
+                    }
+                    suppressedTempTags.insert(temp.tag)
+                    continue
+
+                case .visible:
+                    if isActivelyVisible {
+                        context.temporarilyShownItems.append((item, temp.returnDestination))
+                        activeVisibleTempTags.insert(temp.tag)
+                        suppressedTempTags.insert(temp.tag)
+                        continue
+                    }
+                    // Visible-origin temp items that are no longer visible should
+                    // be treated as normal off-screen/hidden items and shown in IceBar.
+                }
             }
 
-            if let (section, isOffScreen) = context.findSection(for: item) {
+            if let (section, isOffScreen) = sectionInfo {
                 if isOffScreen {
                     context.cache.addOffScreenItem(item)
                 } else {
@@ -449,6 +561,15 @@ extension MenuBarItemManager {
             logger.info("Clearing cached menu bar item windowIDs")
             await cacheActor.clearCachedItemWindowIDs() // Ensure next cache isn't skipped.
         }
+
+        let contextTags = Set(temporarilyShownItemContexts.map(\.tag))
+        immediateRehideTags.formUnion(queuedImmediateTags)
+        immediateRehideTags.subtract(activeVisibleTempTags)
+        immediateRehideTags.formIntersection(contextTags)
+
+        suppressedTempTags.formUnion(immediateRehideTags)
+        activeTemporarilyShownTags = suppressedTempTags
+        scheduleImmediateRehideIfNeeded()
 
         guard itemCache != context.cache else {
             logger.debug("Not updating menu bar item cache, as items haven't changed")
@@ -517,6 +638,10 @@ extension MenuBarItemManager {
     /// arranging them into valid positions if needed.
     func cacheItemsIfNeeded() async {
         let itemWindowIDs = Bridging.getMenuBarWindowList(option: [.itemsOnly, .activeSpace])
+        if !temporarilyShownItemContexts.isEmpty || !immediateRehideTags.isEmpty {
+            await cacheItemsRegardless(itemWindowIDs)
+            return
+        }
         if await cacheActor.cachedItemWindowIDs != itemWindowIDs {
             await cacheItemsRegardless(itemWindowIDs)
         }
@@ -1423,6 +1548,9 @@ extension MenuBarItemManager {
         /// The destination to return the item to.
         let returnDestination: MoveDestination
 
+        /// The section where the item originated before temporary showing.
+        let originSection: MenuBarSection.Name
+
         /// The window of the item's shown interface.
         var shownInterfaceWindow: WindowInfo?
 
@@ -1451,9 +1579,14 @@ extension MenuBarItemManager {
             return current.isOnScreen
         }
 
-        init(tag: MenuBarItemTag, returnDestination: MoveDestination) {
+        init(
+            tag: MenuBarItemTag,
+            returnDestination: MoveDestination,
+            originSection: MenuBarSection.Name
+        ) {
             self.tag = tag
             self.returnDestination = returnDestination
+            self.originSection = originSection
         }
     }
 
@@ -1518,6 +1651,8 @@ extension MenuBarItemManager {
             return
         }
 
+        let originSection = temporaryOriginSection(for: item.tag)
+
         // Remove all items up to and including the hidden control item.
         if let index = items.firstIndex(matching: .hiddenControlItem) {
             items.removeSubrange(...index)
@@ -1571,8 +1706,21 @@ extension MenuBarItemManager {
             return
         }
 
-        let context = TemporarilyShownItemContext(tag: item.tag, returnDestination: destination)
-        temporarilyShownItemContexts.append(context)
+        let context: TemporarilyShownItemContext
+        if let existingContext = temporarilyShownItemContexts.first(where: { $0.tag == item.tag }) {
+            context = existingContext
+        } else {
+            let newContext = TemporarilyShownItemContext(
+                tag: item.tag,
+                returnDestination: destination,
+                originSection: originSection
+            )
+            temporarilyShownItemContexts.append(newContext)
+            context = newContext
+        }
+
+        immediateRehideTags.remove(item.tag)
+        activeTemporarilyShownTags.insert(item.tag)
 
         rehideTimer?.invalidate()
         defer {
@@ -1602,28 +1750,114 @@ extension MenuBarItemManager {
     /// If an item is currently showing its interface, this method waits
     /// for the interface to close before hiding the items.
     func rehideTemporarilyShownItems() async {
+        await rehideTemporarilyShownItems(matching: nil, retryInterval: 3)
+    }
+
+    /// Rehides temporarily shown items, optionally targeting specific tags.
+    ///
+    /// - Parameters:
+    ///   - matching: Optional set of tags to rehide. If `nil`, all
+    ///     temporarily shown items are rehidden.
+    ///   - retryInterval: Delay used before retrying failed rehide attempts.
+    private func rehideTemporarilyShownItems(
+        matching targetTags: Set<MenuBarItemTag>?,
+        retryInterval: TimeInterval
+    ) async {
         guard let appState else {
             logger.error("Missing AppState, so not rehiding")
             return
         }
-        guard !temporarilyShownItemContexts.isEmpty else {
+
+        guard !isRehidingTemporarilyShownItems else {
             return
         }
-        guard !temporarilyShownItemContexts.contains(where: { $0.isShowingInterface }) else {
+
+        guard !temporarilyShownItemContexts.isEmpty else {
+            if let targetTags {
+                immediateRehideTags.subtract(targetTags)
+                activeTemporarilyShownTags.subtract(targetTags)
+            }
+            return
+        }
+
+        var contextsToRehide = [TemporarilyShownItemContext]()
+        var remainingContexts = [TemporarilyShownItemContext]()
+        var seenRehideTags = Set<MenuBarItemTag>()
+        var seenRemainingTags = Set<MenuBarItemTag>()
+
+        for context in temporarilyShownItemContexts {
+            let shouldRehide = if let targetTags {
+                targetTags.contains(context.tag)
+            } else {
+                true
+            }
+
+            if shouldRehide {
+                if seenRehideTags.insert(context.tag).inserted {
+                    contextsToRehide.append(context)
+                } else {
+                    logger.warning(
+                        """
+                        Dropping duplicate temporarily shown context while rehiding: \
+                        \(context.tag, privacy: .public)
+                        """
+                    )
+                }
+            } else if seenRemainingTags.insert(context.tag).inserted {
+                remainingContexts.append(context)
+            } else {
+                logger.warning(
+                    """
+                    Dropping duplicate temporarily shown context while filtering: \
+                    \(context.tag, privacy: .public)
+                    """
+                )
+            }
+        }
+
+        guard !contextsToRehide.isEmpty else {
+            if let targetTags {
+                immediateRehideTags.subtract(targetTags)
+                activeTemporarilyShownTags.subtract(targetTags)
+            }
+            return
+        }
+
+        var shouldScheduleImmediateRehide = true
+        isRehidingTemporarilyShownItems = true
+        defer {
+            isRehidingTemporarilyShownItems = false
+            if shouldScheduleImmediateRehide {
+                scheduleImmediateRehideIfNeeded()
+            }
+        }
+
+        guard !contextsToRehide.contains(where: { $0.isShowingInterface }) else {
             logger.debug("Menu bar item interface is shown, so waiting to rehide")
-            runRehideTimer(for: 3)
+            if targetTags == nil {
+                runRehideTimer(for: retryInterval)
+            } else {
+                scheduleImmediateRehideIfNeeded(after: .seconds(retryInterval))
+            }
+            shouldScheduleImmediateRehide = false
             return
         }
         guard hasUserPausedInput(for: .milliseconds(250)) else {
             logger.debug("Found recent user input, so waiting to rehide")
-            runRehideTimer(for: 1)
+            if targetTags == nil {
+                runRehideTimer(for: 1)
+            } else {
+                scheduleImmediateRehideIfNeeded(after: .seconds(retryInterval))
+            }
+            shouldScheduleImmediateRehide = false
             return
         }
 
-        var currentContexts = temporarilyShownItemContexts
-        let currentTags = Set(currentContexts.map(\.tag))
+        temporarilyShownItemContexts = remainingContexts
+
+        var currentContexts = contextsToRehide
+        let currentTags = Set(contextsToRehide.map(\.tag))
         rehideInFlightTags.formUnion(currentTags)
-        temporarilyShownItemContexts.removeAll()
         defer {
             rehideInFlightTags.subtract(currentTags)
         }
@@ -1646,18 +1880,21 @@ extension MenuBarItemManager {
         }
 
         while let context = currentContexts.popLast() {
-            guard let item = items.first(matching: context.tag) else {
-                continue
-            }
             do {
+                guard let item = items.first(matching: context.tag) else {
+                    throw EventError.cannotComplete
+                }
                 try await move(item: item, to: context.returnDestination)
+                context.rehideAttempts = 0
                 rehideInFlightTags.remove(context.tag)
+                immediateRehideTags.remove(context.tag)
+                activeTemporarilyShownTags.remove(context.tag)
             } catch {
                 context.rehideAttempts += 1
                 logger.warning(
                     """
                     Attempt \(context.rehideAttempts, privacy: .public) to rehide \
-                    \(item.logString, privacy: .public) failed with error: \
+                    \(context.tag, privacy: .public) failed with error: \
                     \(error, privacy: .public)
                     """
                 )
@@ -1675,6 +1912,7 @@ extension MenuBarItemManager {
         if failedContexts.isEmpty {
             logger.debug("All items were successfully rehidden")
         } else {
+            let failedTags = Set(failedContexts.map(\.tag))
             logger.error(
                 """
                 Some items failed to rehide: \
@@ -1682,7 +1920,13 @@ extension MenuBarItemManager {
                 """
             )
             temporarilyShownItemContexts.append(contentsOf: failedContexts.reversed())
-            runRehideTimer(for: 3)
+            if targetTags == nil {
+                runRehideTimer(for: retryInterval)
+            } else {
+                immediateRehideTags.formUnion(failedTags)
+                activeTemporarilyShownTags.formUnion(failedTags)
+                scheduleImmediateRehideIfNeeded(after: .seconds(retryInterval))
+            }
         }
     }
 
@@ -1698,7 +1942,10 @@ extension MenuBarItemManager {
             )
             temporarilyShownItemContexts.remove(at: index)
         }
+        immediateRehideTags.remove(tag)
+        activeTemporarilyShownTags.remove(tag)
         rehideInFlightTags.remove(tag)
+        scheduleImmediateRehideIfNeeded()
     }
 }
 

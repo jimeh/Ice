@@ -459,21 +459,42 @@ private struct IceBarItemView: View {
         return cachedImage.nsImage
     }
 
-    var body: some View {
+    private var placeholderShape: some InsettableShape {
+        if #available(macOS 26.0, *) {
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+        } else {
+            RoundedRectangle(cornerRadius: 4, style: .circular)
+        }
+    }
+
+    @ViewBuilder
+    private var imageView: some View {
         if let image {
             Image(nsImage: image)
-                .contentShape(Rectangle())
+        } else {
+            placeholderShape
+                .fill(.quaternary.opacity(0.45))
                 .overlay {
-                    IceBarItemClickView(
-                        item: item,
-                        leftClickAction: leftClickAction,
-                        rightClickAction: rightClickAction
-                    )
+                    placeholderShape
+                        .strokeBorder(.secondary.opacity(0.33))
                 }
-                .accessibilityLabel(item.displayName)
-                .accessibilityAction(named: "left click", leftClickAction)
-                .accessibilityAction(named: "right click", rightClickAction)
+                .frame(width: item.bounds.width, height: item.bounds.height)
         }
+    }
+
+    var body: some View {
+        imageView
+            .contentShape(Rectangle())
+            .overlay {
+                IceBarItemClickView(
+                    item: item,
+                    leftClickAction: leftClickAction,
+                    rightClickAction: rightClickAction
+                )
+            }
+            .accessibilityLabel(item.displayName)
+            .accessibilityAction(named: "left click", leftClickAction)
+            .accessibilityAction(named: "right click", rightClickAction)
     }
 }
 

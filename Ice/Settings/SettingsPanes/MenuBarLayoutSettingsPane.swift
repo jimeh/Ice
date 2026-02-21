@@ -10,7 +10,7 @@ struct MenuBarLayoutSettingsPane: View {
     @ObservedObject var itemManager: MenuBarItemManager
 
     private var hasItems: Bool {
-        !itemManager.itemCache.managedItems.isEmpty
+        itemManager.itemCache.hasDisplayableItems
     }
 
     var body: some View {

@@ -345,6 +345,10 @@ final class MenuBarItemImageCache: ObservableObject {
 
     /// Returns a Boolean value that indicates whether caching menu bar items
     /// failed for the given section.
+    ///
+    /// This reports section-level failure only. It returns `false` when at least
+    /// one item image is available for a non-empty section, even if some item
+    /// captures are missing.
     @MainActor
     func cacheFailed(for section: MenuBarSection.Name) -> Bool {
         guard ScreenCapture.cachedCheckPermissions() else {

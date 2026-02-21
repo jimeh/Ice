@@ -112,30 +112,52 @@ final class LayoutBarItemView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        if !isDraggingPlaceholder {
-            cachedImage?.nsImage.draw(
+        guard !isDraggingPlaceholder else {
+            return
+        }
+
+        if let image = cachedImage?.nsImage {
+            image.draw(
                 in: bounds,
                 from: .zero,
                 operation: .sourceOver,
                 fraction: isEnabled ? 1.0 : 0.67
             )
-            if Bridging.isProcessUnresponsive(item.ownerPID) {
-                let warningImage = NSImage.warning
-                let width: CGFloat = 15
-                let scale = width / warningImage.size.width
-                let size = CGSize(
-                    width: width,
-                    height: warningImage.size.height * scale
+        } else {
+            let alpha = isEnabled ? 0.4 : 0.25
+            NSColor.quaternaryLabelColor.withAlphaComponent(alpha).setFill()
+            NSBezierPath(
+                roundedRect: bounds.insetBy(dx: 1, dy: 1),
+                xRadius: 4,
+                yRadius: 4
+            ).fill()
+
+            NSColor.secondaryLabelColor.withAlphaComponent(alpha * 0.75).setStroke()
+            let strokePath = NSBezierPath(
+                roundedRect: bounds.insetBy(dx: 1.5, dy: 1.5),
+                xRadius: 4,
+                yRadius: 4
+            )
+            strokePath.lineWidth = 1
+            strokePath.stroke()
+        }
+
+        if Bridging.isProcessUnresponsive(item.ownerPID) {
+            let warningImage = NSImage.warning
+            let width: CGFloat = 15
+            let scale = width / warningImage.size.width
+            let size = CGSize(
+                width: width,
+                height: warningImage.size.height * scale
+            )
+            warningImage.draw(
+                in: CGRect(
+                    x: bounds.maxX - size.width,
+                    y: bounds.minY,
+                    width: size.width,
+                    height: size.height
                 )
-                warningImage.draw(
-                    in: CGRect(
-                        x: bounds.maxX - size.width,
-                        y: bounds.minY,
-                        width: size.width,
-                        height: size.height
-                    )
-                )
-            }
+            )
         }
     }
 

@@ -2195,21 +2195,21 @@ Exit criteria:
 Goal: make partial-capture semantics explicit and align capture target selection
 with projector behavior.
 
-- [ ] Add `CaptureCoverage` model and per-section coverage tracking/publication
-- [ ] Keep `cacheFailed(for:)` compatibility adapter during transition
-- [ ] Update `MenuBarItemImageCache` to compute coverage from:
+- [x] Add `CaptureCoverage` model and per-section coverage tracking/publication
+- [x] Keep `cacheFailed(for:)` compatibility adapter during transition
+- [x] Update `MenuBarItemImageCache` to compute coverage from:
   - expected projected items per surface/section
   - successfully captured image tags
-- [ ] Move capture target selection to projector for all sections
-- [ ] Ensure hidden-section capture explicitly follows hidden IceBar projection
+- [x] Move capture target selection to projector for all sections
+- [x] Ensure hidden-section capture explicitly follows hidden IceBar projection
   semantics (including visible off-screen items)
-- [ ] Preserve composite -> individual capture fallback behavior
-- [ ] Preserve "recent move => individual capture" behavior via performer hook
-- [ ] Update consumers to use coverage semantics (when ready):
+- [x] Preserve composite -> individual capture fallback behavior
+- [x] Preserve "recent move => individual capture" behavior via performer hook
+- [x] Update consumers to use coverage semantics (when ready):
   - IceBar failure/placeholder decisions
   - LayoutBar failure/placeholder decisions
   - settings loading/failure messaging if applicable
-- [ ] Add capture coverage tests:
+- [x] Add capture coverage tests:
   - none expected
   - complete
   - partial
@@ -2218,8 +2218,8 @@ with projector behavior.
 
 Exit criteria:
 
-- [ ] Capture target selection is projector-driven
-- [ ] Partial vs full failure semantics are explicit in API
+- [x] Capture target selection is projector-driven
+- [x] Partial vs full failure semantics are explicit in API
 - [ ] Placeholders still keep items visible/actionable
 
 ### Phase 9 TODO: Final Cleanup and Simplification

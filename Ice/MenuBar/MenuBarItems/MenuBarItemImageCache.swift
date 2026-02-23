@@ -43,11 +43,17 @@ final class MenuBarItemImageCache: ObservableObject {
     /// The cached item images, keyed by their corresponding tags.
     @Published private(set) var images = [MenuBarItemTag: CapturedImage]()
 
+    /// Per-section image capture coverage for current projected items.
+    @Published private(set) var coverageBySection = [MenuBarSection.Name: CaptureCoverage]()
+
     /// Logger for the menu bar item image cache.
     private let logger = Logger(category: "MenuBarItemImageCache")
 
     /// Queue to run cache operations.
     private let queue = DispatchQueue(label: "MenuBarItemImageCache", qos: .background)
+
+    /// Pure helper for deriving explicit capture coverage semantics.
+    private let coverageCalculator = CaptureCoverageCalculator()
 
     /// Image capture options.
     private let captureOption: CGWindowImageOption = [.boundsIgnoreFraming, .bestResolution]
@@ -230,12 +236,12 @@ final class MenuBarItemImageCache: ObservableObject {
         _ items: [MenuBarItem],
         scale: CGFloat,
         appState: AppState
-    ) async -> [MenuBarItemTag: CapturedImage] {
+    ) async -> CaptureResult {
         let captureResult = await captureImages(of: items, scale: scale, appState: appState)
         if !captureResult.excluded.isEmpty {
             logger.error("Some items failed capture: \(captureResult.excluded, privacy: .public)")
         }
-        return captureResult.images
+        return captureResult
     }
 
     // MARK: Update Cache
@@ -259,22 +265,37 @@ final class MenuBarItemImageCache: ObservableObject {
 
         let scale = screen.backingScaleFactor
         var newImages = [MenuBarItemTag: CapturedImage]()
+        var newCoverage = [MenuBarSection.Name: CaptureCoverage]()
+        var availableTags = await MainActor.run {
+            Set(images.keys)
+        }
 
         for section in sections {
             let presentationState = await appState.itemManager.presentationState
             let items = cachedItemsForCapture(in: section, from: presentationState)
 
             guard !items.isEmpty else {
+                newCoverage[section] = coverageCalculator.coverage(
+                    for: [],
+                    availableTags: availableTags
+                )
                 continue
             }
 
-            let sectionImages = await captureSectionImages(
+            let captureResult = await captureSectionImages(
                 items,
                 scale: scale,
                 appState: appState
             )
+            let sectionImages = captureResult.images
 
-            guard !sectionImages.isEmpty else {
+            availableTags.formUnion(sectionImages.keys)
+            newCoverage[section] = coverageCalculator.coverage(
+                for: items,
+                availableTags: availableTags
+            )
+
+            if sectionImages.isEmpty {
                 logger.warning("Failed item image cache for \(section.logString, privacy: .public)")
                 continue
             }
@@ -282,8 +303,9 @@ final class MenuBarItemImageCache: ObservableObject {
             newImages.merge(sectionImages) { (_, new) in new }
         }
 
-        await MainActor.run { [newImages] in
+        await MainActor.run { [newCoverage, newImages] in
             images.merge(newImages) { (_, new) in new }
+            coverageBySection.merge(newCoverage) { (_, new) in new }
         }
     }
 
@@ -351,15 +373,23 @@ final class MenuBarItemImageCache: ObservableObject {
         guard ScreenCapture.cachedCheckPermissions() else {
             return true
         }
+        return captureCoverage(for: section).status == .failedAll
+    }
+
+    /// Returns explicit image-capture coverage for the given section.
+    ///
+    /// This is derived from projected capture targets and currently cached images.
+    @MainActor
+    func captureCoverage(for section: MenuBarSection.Name) -> CaptureCoverage {
+        if let cachedCoverage = coverageBySection[section] {
+            return cachedCoverage
+        }
+
         let presentationState = appState?.itemManager.presentationState
         let items = presentationState?.items(for: .imageCapture, section: section) ?? []
-        guard !items.isEmpty else {
-            return false
-        }
-        let keys = Set(images.keys)
-        for item in items where keys.contains(item.tag) {
-            return false
-        }
-        return true
+        return coverageCalculator.coverage(
+            for: items,
+            availableTags: Set(images.keys)
+        )
     }
 }

@@ -1,0 +1,1 @@
+../../../../Ice/MenuBar/MenuBarItems/CaptureCoverage.swift

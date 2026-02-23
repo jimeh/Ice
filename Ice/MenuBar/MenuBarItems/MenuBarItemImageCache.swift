@@ -49,9 +49,6 @@ final class MenuBarItemImageCache: ObservableObject {
     /// Logger for the menu bar item image cache.
     private let logger = Logger(category: "MenuBarItemImageCache")
 
-    /// Queue to run cache operations.
-    private let queue = DispatchQueue(label: "MenuBarItemImageCache", qos: .background)
-
     /// Pure helper for deriving explicit capture coverage semantics.
     private let coverageCalculator = CaptureCoverageCalculator()
 
@@ -358,22 +355,6 @@ final class MenuBarItemImageCache: ObservableObject {
         }
 
         await updateCache(sections: sectionsNeedingDisplay)
-    }
-
-    // MARK: Cache Failed
-
-    /// Returns a Boolean value that indicates whether caching menu bar items
-    /// failed for the given section.
-    ///
-    /// This reports section-level failure only. It returns `false` when at least
-    /// one item image is available for a non-empty section, even if some item
-    /// captures are missing.
-    @MainActor
-    func cacheFailed(for section: MenuBarSection.Name) -> Bool {
-        guard ScreenCapture.cachedCheckPermissions() else {
-            return true
-        }
-        return captureCoverage(for: section).status == .failedAll
     }
 
     /// Returns explicit image-capture coverage for the given section.

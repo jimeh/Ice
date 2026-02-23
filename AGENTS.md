@@ -38,8 +38,9 @@ domain concepts, and search hints.
 ## Testing
 
 Pure-logic unit tests live in `Tools/RefactorLogicTests` (SwiftPM).
-Source files are symlinked from `Ice/MenuBar/MenuBarItems/Snapshot/`
-and `Ice/MenuBar/MenuBarItems/TemporaryExposure/`.
+Source files are symlinked from `Ice/MenuBar/MenuBarItems/Snapshot/`,
+`Ice/MenuBar/MenuBarItems/TemporaryExposure/`, and selected pure model
+files in `Ice/MenuBar/MenuBarItems/` (for example `CaptureCoverage.swift`).
 
 ```bash
 cd Tools/RefactorLogicTests && swift test
@@ -49,12 +50,15 @@ No Xcode test target yet. Manual testing required for UI/integration.
 
 ## Discoveries
 
-- Displayability checks must use `itemCache.hasDisplayableItems`, not
-  `itemCache.managedItems.isEmpty`, because off-screen overflow items are
-  stored separately.
+- UI/capture displayability and section item lists should come from
+  `presentationState`, not `itemCache`. `itemCache` is retained for
+  raw ordering/control-item workflows inside `MenuBarItemManager`.
 - Image capture can be partial. UI paths should handle missing per-item
   captures gracefully instead of treating every missing image as a full
   section failure.
+- Image failure semantics are explicit via `CaptureCoverage`; treat
+  `.failedAll` as section-level capture failure and allow `.partial`
+  sections to render placeholders for missing item images.
 - Temporary contexts do not always imply an item is still visibly shown.
   Hidden-origin temporary items pushed off-screen should be rehidden
   immediately and remain suppressed until rehide succeeds.

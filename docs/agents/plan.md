@@ -2226,25 +2226,25 @@ Exit criteria:
 
 Goal: remove compatibility shims and lock in the final architecture.
 
-- [ ] Audit all call sites still reading legacy `itemCache` helper semantics
-- [ ] Remove legacy `ItemCache` helper APIs that duplicate projector semantics:
+- [x] Audit all call sites still reading legacy `itemCache` helper semantics
+- [x] Remove legacy `ItemCache` helper APIs that duplicate projector semantics:
   - `visibleItemsIncludingOffScreen()`
   - `hiddenItemsIncludingOffScreen()`
   - `allItemsIncludingOffScreen`
   - `hasDisplayableItems`
   - any other transitional adapters no longer needed
-- [ ] Decide final fate of `itemCache`:
+- [x] Decide final fate of `itemCache`:
   - retain as compatibility wrapper
   - or replace with clearly named presentation/snapshot state
-- [ ] Remove legacy temporary-show storage/set fields from `MenuBarItemManager`
-- [ ] Remove shadow-mode parity comparator and debug scaffolding no longer needed
-- [ ] Tighten access control and prune dead code/types
-- [ ] Consolidate logging names/messages after refactor stabilization
-- [ ] Update `docs/agents/ARCHITECTURE.md` with:
+- [x] Remove legacy temporary-show storage/set fields from `MenuBarItemManager`
+- [x] Remove shadow-mode parity comparator and debug scaffolding no longer needed
+- [x] Tighten access control and prune dead code/types
+- [x] Consolidate logging names/messages after refactor stabilization
+- [x] Update `docs/agents/ARCHITECTURE.md` with:
   - snapshot/projector model
   - temp coordinator + reducer architecture
   - migration-era gotchas that remain relevant
-- [ ] Update `AGENTS.md` discoveries for any new non-obvious constraints found
+- [x] Update `AGENTS.md` discoveries for any new non-obvious constraints found
 - [ ] Final validation pass:
   - `swiftlint --strict`
   - debug build
@@ -2253,9 +2253,9 @@ Goal: remove compatibility shims and lock in the final architecture.
 
 Exit criteria:
 
-- [ ] Compatibility shims removed or intentionally retained with documentation
-- [ ] `MenuBarItemManager` is primarily orchestration
-- [ ] Architecture docs reflect final design
+- [x] Compatibility shims removed or intentionally retained with documentation
+- [x] `MenuBarItemManager` is primarily orchestration
+- [x] Architecture docs reflect final design
 - [ ] Refactor acceptance criteria ("What Done Looks Like") all satisfied
 
 ### Optional Stretch TODOs (Post-Refactor, Not Required for Completion)

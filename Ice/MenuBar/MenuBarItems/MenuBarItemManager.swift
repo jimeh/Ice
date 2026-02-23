@@ -18,10 +18,10 @@ final class MenuBarItemManager: ObservableObject {
         static let projector = "[projector]"
     }
 
-    /// The current cache of menu bar items.
+    /// Compatibility/raw-ordering cache used for move/control-item workflows.
     @Published private(set) var itemCache = ItemCache(displayID: nil)
 
-    /// Shadow snapshot built in parallel with the legacy cache.
+    /// Normalized observed snapshot of the active menu bar.
     @Published private(set) var observedSnapshot: ObservedMenuBarSnapshot?
 
     /// Projected presentation state for UI/capture consumers.
@@ -56,29 +56,18 @@ final class MenuBarItemManager: ObservableObject {
         logger: .menuBarItemManager
     )
 
-    /// Adapter-mode coordinator for temporary exposure reducer state.
+    /// Coordinator for temporary exposure reducer state.
     private lazy var temporaryExposureCoordinator = TemporaryExposureCoordinator(
         handleEffect: { [weak self] effect in
             self?.handleTemporaryExposureEffect(effect)
-        },
-        publishCompatibility: { [weak self] tags in
-            self?.temporarilyShownItemTags = tags
         }
     )
 
     /// Scheduler for temporary exposure timers and serialized rehide work.
     private let temporaryExposureScheduler = TemporaryExposureScheduler()
 
-    #if DEBUG
-    /// Comparator for snapshot/legacy parity checks in debug builds.
-    private let snapshotParityComparator = MenuBarSnapshotParityComparator()
-    #endif
-
     /// Contexts for temporarily shown menu bar items.
     private var temporarilyShownItemContexts = [TemporarilyShownItemContext]()
-
-    /// Tags of items that are currently temporarily shown.
-    @Published private(set) var temporarilyShownItemTags = Set<MenuBarItemTag>()
 
     /// Storage for internal observers.
     private var cancellables = Set<AnyCancellable>()
@@ -303,11 +292,6 @@ extension MenuBarItemManager {
             offScreenStorage
         }
 
-        /// Returns whether the cache has items that can be displayed.
-        var hasDisplayableItems: Bool {
-            !managedItems.isEmpty || !offScreenItems.isEmpty
-        }
-
         /// The cached menu bar items as an array.
         var managedItems: [MenuBarItem] {
             MenuBarSection.Name.allCases.reduce(into: []) { result, section in
@@ -318,35 +302,27 @@ extension MenuBarItemManager {
             }
         }
 
-        /// The cached menu bar items as an array, including off-screen
-        /// overflow items.
-        var allItemsIncludingOffScreen: [MenuBarItem] {
-            visibleItemsIncludingOffScreen() +
-                managedItems(for: .hidden) +
-                managedItems(for: .alwaysHidden)
-        }
-
         /// Creates a cache with the given display identifier.
         init(displayID: CGDirectDisplayID?) {
             self.displayID = displayID
         }
 
-        // TODO: This is redundant now, so remove it.
-        /// Returns the managed menu bar items for the given section.
-        func managedItems(for section: MenuBarSection.Name) -> [MenuBarItem] {
-            self[section]
-        }
+        /// Creates a cache from a normalized snapshot plus temporary insertions.
+        init(
+            snapshot: ObservedMenuBarSnapshot,
+            temporaryInsertions: [(item: MenuBarItem, destination: MoveDestination)]
+        ) {
+            self.init(displayID: snapshot.screenContext.displayID)
+            self[.visible] = snapshot.visibleOnScreenItems.map(\.item)
+            self[.hidden] = snapshot.items(in: .hidden).map(\.item)
+            self[.alwaysHidden] = snapshot.items(in: .alwaysHidden).map(\.item)
 
-        /// Returns visible section items, including off-screen overflow
-        /// items at the start.
-        func visibleItemsIncludingOffScreen() -> [MenuBarItem] {
-            offScreenStorage + managedItems(for: .visible)
-        }
-
-        /// Returns hidden section items, including off-screen overflow
-        /// items at the start.
-        func hiddenItemsIncludingOffScreen() -> [MenuBarItem] {
-            offScreenStorage + managedItems(for: .hidden)
+            for item in snapshot.visibleOffScreenItems.map(\.item) {
+                addOffScreenItem(item)
+            }
+            for insertion in temporaryInsertions {
+                insert(insertion.item, at: insertion.destination)
+            }
         }
 
         /// Returns the address for the menu bar item with the given tag,
@@ -694,13 +670,10 @@ extension MenuBarItemManager {
         )
         scheduleImmediateRehideIfNeeded()
 
-        let itemCacheAdapter = LegacyItemCacheAdapter(
+        let nextItemCache = ItemCache(
             snapshot: nextObservedSnapshot,
-            projector: presentationProjector,
-            temporarilySuppressedTags: suppressedTempTags,
             temporaryInsertions: context.temporarilyShownItems
         )
-        let nextItemCache = itemCacheAdapter.makeItemCache()
         let nextPresentationState = presentationStateBuilder.build(
             snapshot: nextObservedSnapshot,
             projector: presentationProjector,
@@ -711,7 +684,7 @@ extension MenuBarItemManager {
             observedSnapshot = nextObservedSnapshot
             logger.debug(
                 """
-                \(LogPrefix.snapshotRefresh, privacy: .public) Updated shadow \
+                \(LogPrefix.snapshotRefresh, privacy: .public) Updated \
                 observed snapshot (items: \(nextObservedSnapshot.items.count, privacy: .public), \
                 diagnostics: \(nextObservedSnapshot.diagnostics.hasIssues, privacy: .public))
                 """
@@ -725,23 +698,11 @@ extension MenuBarItemManager {
         }
 
         guard itemCache != nextItemCache else {
-            logSnapshotParityIfNeeded(
-                legacyCache: context.cache,
-                adapterCache: nextItemCache,
-                snapshot: nextObservedSnapshot,
-                adapter: itemCacheAdapter
-            )
             logger.debug("\(LogPrefix.snapshotRefresh, privacy: .public) Not updating menu bar item cache, as items haven't changed")
             return
         }
 
         itemCache = nextItemCache
-        logSnapshotParityIfNeeded(
-            legacyCache: context.cache,
-            adapterCache: nextItemCache,
-            snapshot: nextObservedSnapshot,
-            adapter: itemCacheAdapter
-        )
         logger.debug("\(LogPrefix.snapshotRefresh, privacy: .public) Updated menu bar item cache")
     }
 
@@ -811,46 +772,6 @@ extension MenuBarItemManager {
         if await cacheActor.cachedItemWindowIDs != itemWindowIDs {
             await cacheItemsRegardless(itemWindowIDs)
         }
-    }
-
-    /// Logs non-fatal parity mismatches between legacy cache and shadow snapshot.
-    private func logSnapshotParityIfNeeded(
-        legacyCache: ItemCache,
-        adapterCache: ItemCache,
-        snapshot: ObservedMenuBarSnapshot,
-        adapter: LegacyItemCacheAdapter
-    ) {
-        #if DEBUG
-        let adapterMismatches = snapshotParityComparator.compare(
-            legacyCache: legacyCache,
-            adapterCache: adapterCache,
-            adapter: adapter
-        )
-        let snapshotMismatches: [MenuBarSnapshotParityComparator.Mismatch]
-        if temporarilyShownItemContexts.isEmpty,
-            temporaryExposureCoordinator.immediateRehideTags.isEmpty
-        {
-            snapshotMismatches = snapshotParityComparator.compare(
-                legacyCache: legacyCache,
-                snapshot: snapshot
-            )
-        } else {
-            snapshotMismatches = []
-        }
-        let mismatches = adapterMismatches + snapshotMismatches
-        guard !mismatches.isEmpty else { return }
-
-        let mismatchDetails = mismatches.map { mismatch in
-            "[\(mismatch.category)] \(mismatch.details)"
-        }
-        .joined(separator: " | ")
-        logger.debug(
-            """
-            \(LogPrefix.projector, privacy: .public) Shadow snapshot parity \
-            mismatch: \(mismatchDetails, privacy: .public)
-            """
-        )
-        #endif
     }
 }
 

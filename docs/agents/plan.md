@@ -166,16 +166,25 @@ struct ScreenGeometry {
 
     let notch: NotchGeometry?
 
+    /// Direct init for testing and callers that already have geometry.
+    init(notch: NotchGeometry?) {
+        self.notch = notch
+    }
+
+    /// Convenience init from a screen (used in production).
     init(screen: NSScreen) {
         self.notch = screen.frameOfNotch.map(NotchGeometry.init)
     }
 
     /// Classifies whether a visible-section item is off-screen.
+    ///
+    /// Takes primitive parameters (not `MenuBarItem`) so the method
+    /// is fully unit-testable without constructing system objects.
     func isOffScreen(
-        _ item: MenuBarItem,
+        isOnScreen: Bool,
         itemBounds: CGRect
     ) -> Bool {
-        if !item.isOnScreen { return true }
+        if !isOnScreen { return true }
         if let notch, notch.occludes(itemBounds) { return true }
         return false
     }
@@ -1030,7 +1039,10 @@ private struct CacheContext {
         _ item: MenuBarItem,
         itemBounds: CGRect
     ) -> Bool {
-        geometry.isOffScreen(item, itemBounds: itemBounds)
+        geometry.isOffScreen(
+            isOnScreen: item.isOnScreen,
+            itemBounds: itemBounds
+        )
     }
 }
 ```
@@ -1261,7 +1273,116 @@ state. This is correct — a new show overrides any pending rehide.
 
 ---
 
+## Part 9: Testing Strategy
+
+### Testability Principles
+
+The refactoring is designed so that each extracted component has a pure
+logic core that can be unit tested without system dependencies (no
+`NSScreen`, no window server, no running apps). This is achieved by:
+
+1. **Primitive parameters over domain objects.** `ScreenGeometry.isOffScreen`
+   takes `(isOnScreen: Bool, itemBounds: CGRect)` instead of
+   `MenuBarItem`. `NotchGeometry` methods take `CGRect`. This
+   eliminates the need to construct `MenuBarItem` (which requires
+   `WindowInfo` from the window server) for geometry tests.
+
+2. **State machine isolation.** `TemporaryShowCoordinator` state
+   mutation methods (`registerShow`, `markForImmediateRehide`,
+   `releaseToOffScreen`, `removeRecord`) and query methods
+   (`cacheDisposition`, `syncSuppressedTags`, `isSuppressed`) operate
+   on `MenuBarItemTag` + enums. `MenuBarItemTag` has a public init, so
+   tests can construct tags freely. The `MoveDestination` stored in
+   records is opaque to state logic — it's only read during rehide
+   execution (which is not unit-tested).
+
+3. **Intent-based ItemCache methods.** `iceBarItems(for:)`,
+   `layoutItems(for:)`, `allItems`, `hasDisplayableItems` can be tested
+   by constructing an `ItemCache` and populating it via the internal
+   subscript setter and `addOffScreenItem(_:)` (accessible via
+   `@testable import`). These tests need `MenuBarItem` instances, which
+   can be constructed via `@testable` access to the private
+   `init(uncheckedItemWindow:)` + a `WindowInfo` built from Codable
+   (since `WindowInfo: Codable`).
+
+### What Gets Tested
+
+| Component | Testable Surface | Requires System? |
+|-----------|-----------------|------------------|
+| `NotchGeometry.tolerantRange` | Pure CGFloat math | No |
+| `NotchGeometry.overlapWidth(for:)` | Pure CGRect overlap | No |
+| `NotchGeometry.occludes(_:)` | Multi-criteria check | No |
+| `ScreenGeometry.isOffScreen` | Bool + CGRect -> Bool | No |
+| `TemporaryItemState` transitions | Enum assignment | No |
+| `TemporaryShowCoordinator` state | Tag -> state mapping | No |
+| `TemporaryShowCoordinator.syncSuppressedTags` | State -> tag set | No |
+| `TemporaryShowCoordinator.cacheDisposition` | State + bools -> enum | No |
+| `ItemCache.iceBarItems(for:)` | Section + offscreen merge | Test helper |
+| `ItemCache.layoutItems(for:)` | Section + offscreen merge | Test helper |
+| `ItemCache.allItems` | Full merge | Test helper |
+| `ItemCache.hasDisplayableItems` | Emptiness check | Test helper |
+| `ScreenGeometry.temporaryShowLeftBoundary` | Needs NSScreen | **Not tested** |
+| `TemporaryItemRecord.isShowingInterface` | Needs WindowInfo | **Not tested** |
+| Rehide execution | Needs AppState + moves | **Not tested** |
+
+### Test File Organization
+
+```
+IceTests/
+├── TestHelpers.swift              (~40 lines)
+│   └── MenuBarItem + WindowInfo factories for test data
+├── ScreenGeometryTests.swift      (~200 lines)
+│   ├── NotchGeometry tests
+│   └── isOffScreen tests
+├── TemporaryShowCoordinatorTests.swift (~300 lines)
+│   ├── State transition tests
+│   ├── Suppression tag tests
+│   └── Cache disposition tests
+└── ItemCacheTests.swift           (~150 lines)
+    ├── iceBarItems tests
+    ├── layoutItems tests
+    ├── allItems tests
+    └── hasDisplayableItems tests
+```
+
+### Test Target Setup
+
+The project currently has no test target. A new `IceTests` target will
+be added to `Ice.xcodeproj` using Swift Testing (`import Testing`, not
+XCTest). This is a unit test bundle target that links the `Ice` app
+target with `@testable import Ice`.
+
+**Why Swift Testing over XCTest:** Swift Testing uses `@Test` functions
+and `#expect` macros, supports parameterized tests natively (ideal for
+geometry boundary tests), and is the modern Apple-recommended framework.
+Tests run in the same process as XCTest but with cleaner syntax.
+
+---
+
 ## Task List
+
+### Phase 0: Test Infrastructure Setup
+
+- [ ] **0.1 Add `IceTests` unit test target to Xcode project**
+  Add a unit test bundle target `IceTests` to `Ice.xcodeproj`:
+  - Target type: Unit Testing Bundle
+  - Framework: Swift Testing (`import Testing`)
+  - Host application: Ice
+  - Deployment target: macOS 14.0 (match app target)
+  - Add `@testable import Ice` support
+  - Verify `xcodebuild -project Ice.xcodeproj -scheme Ice test`
+    launches the test runner (even with 0 tests)
+
+- [ ] **0.2 Create test helpers for `MenuBarItem` construction**
+  Create `IceTests/TestHelpers.swift` with:
+  - `makeTag(namespace:title:)` -> `MenuBarItemTag` — convenience
+    wrapper around the public init
+  - `makeItem(namespace:title:windowID:bounds:isOnScreen:)` ->
+    `MenuBarItem` — constructs a `WindowInfo` via `Codable`
+    (`JSONDecoder`) with the required `kCGWindow*` keys, then calls
+    the private `MenuBarItem.init(uncheckedItemWindow:)` via
+    `@testable import`
+  - Verify a test using `makeItem()` compiles and runs
 
 ### Phase 1: Extract ScreenGeometry (Low Risk)
 
@@ -1273,10 +1394,12 @@ state. This is correct — a new show overrides any pending rehide.
   - `NotchGeometry` nested struct with `frame`, `tolerantRange`,
     `overlapWidth(for:)`, and `occludes(_:)` methods
   - Stored property `let notch: NotchGeometry?`
+  - `init(notch: NotchGeometry?)` for direct construction (used by
+    tests and by the `init(screen:)` convenience)
   - `init(screen: NSScreen)` that computes notch from
     `screen.frameOfNotch`
-  - `isOffScreen(_:itemBounds:)` method combining `!item.isOnScreen`
-    and `notch.occludes()`
+  - `isOffScreen(isOnScreen:itemBounds:)` method combining
+    `!isOnScreen` and `notch.occludes()`
   - `temporaryShowLeftBoundary(for:)` method with app menu + notch +
     padding logic
 
@@ -1289,7 +1412,7 @@ state. This is correct — a new show overrides any pending rehide.
   - Remove `CacheContext.notchHorizontalRangeWithTolerance()`,
     `notchOverlapWidth(itemBounds:)`, `overlapsNotchHorizontally(itemBounds:)`
   - Update `CacheContext.isOffScreen(_:itemBounds:)` to delegate to
-    `geometry.isOffScreen(_:itemBounds:)`
+    `geometry.isOffScreen(isOnScreen: item.isOnScreen, itemBounds:)`
   - Update `CacheContext.init` to accept `ScreenGeometry` instead of
     `frameOfNotch: CGRect?`
 
@@ -1329,6 +1452,39 @@ state. This is correct — a new show overrides any pending rehide.
 
 - [ ] **1.8 Run SwiftLint**
   Run `swiftlint` and fix any violations in the new/modified files.
+
+- [ ] **1.9 Write `NotchGeometry` unit tests**
+  Create `IceTests/ScreenGeometryTests.swift`. Test `NotchGeometry`:
+  - `tolerantRange`: verify frame `(100, 0, 200, 32)` produces range
+    `94...306` (6pt tolerance each side)
+  - `overlapWidth(for:)`:
+    - Item fully inside notch range -> full item width
+    - Item partially overlapping left edge -> correct partial width
+    - Item partially overlapping right edge -> correct partial width
+    - Item completely outside -> 0
+    - Item exactly touching edge (zero-width overlap) -> 0
+  - `occludes(_:)`:
+    - Item with center inside notch + overlap > 8pt + overlap > 55%
+      width -> `true`
+    - Item with center inside notch but overlap < 8pt -> `false`
+    - Item with center inside notch but overlap < 55% width -> `false`
+    - Item with sufficient overlap but center outside notch -> `false`
+    - Narrow item (< 15pt) fully under notch -> `true`
+    - Wide item (> 200pt) barely clipping notch -> `false`
+    - Item at exact boundary thresholds (parameterized tests)
+
+- [ ] **1.10 Write `ScreenGeometry.isOffScreen` unit tests**
+  Add to `ScreenGeometryTests.swift`:
+  - `isOnScreen: false`, no notch -> `true`
+  - `isOnScreen: true`, no notch -> `false`
+  - `isOnScreen: true`, notch present, item not occluded -> `false`
+  - `isOnScreen: true`, notch present, item occluded -> `true`
+  - `isOnScreen: false`, notch present, item occluded -> `true`
+    (both conditions true)
+
+- [ ] **1.11 Verify all Phase 1 tests pass**
+  Run `xcodebuild -project Ice.xcodeproj -scheme Ice test` and confirm
+  all `ScreenGeometryTests` pass.
 
 ### Phase 2: Extract TemporaryShowCoordinator (Medium Risk)
 
@@ -1461,6 +1617,60 @@ state. This is correct — a new show overrides any pending rehide.
 - [ ] **2.15 Run SwiftLint**
   Run `swiftlint` and fix any violations.
 
+- [ ] **2.16 Write coordinator state transition unit tests**
+  Create `IceTests/TemporaryShowCoordinatorTests.swift`. Test:
+  - `registerShow` creates record in `.active` state
+  - `registerShow` for existing tag resets state to `.active`
+  - `registerShow` for tag in `.awaitingRehide` state -> `.active`
+  - `registerShow` for tag in `.rehiding` state -> `.active`
+  - `markForImmediateRehide` transitions `.active` -> `.awaitingRehide`
+  - `markForImmediateRehide` is no-op for non-`.active` states
+  - `releaseToOffScreen` transitions any state -> `.releasedToOffScreen`
+  - `removeRecord` removes record entirely
+  - `removeRecord` for non-existent tag is no-op
+  - Multiple items tracked simultaneously with independent states
+
+- [ ] **2.17 Write coordinator suppressed tags unit tests**
+  Add to `TemporaryShowCoordinatorTests.swift`:
+  - `.active` items appear in `suppressedTags`
+  - `.awaitingRehide` items appear in `suppressedTags`
+  - `.rehiding` items appear in `suppressedTags`
+  - `.releasedToOffScreen` items do NOT appear in `suppressedTags`
+  - Mixed states: only non-released items in `suppressedTags`
+  - `removeRecord` updates `suppressedTags` immediately
+  - `registerShow` updates `suppressedTags` immediately
+  - Empty records -> empty `suppressedTags`
+
+- [ ] **2.18 Write coordinator cache disposition unit tests**
+  Add to `TemporaryShowCoordinatorTests.swift`:
+  - **Hidden-origin item, actively visible** -> `.keepInTemporaryPosition`
+  - **Hidden-origin item, not visible** -> `.suppress` (and state
+    becomes `.awaitingRehide`)
+  - **Hidden-origin item in `.awaitingRehide`, becomes visible again**
+    -> `.keepInTemporaryPosition` (and state reverts to `.active`)
+  - **Visible-origin item, actively visible** -> `.keepInTemporaryPosition`
+  - **Visible-origin item, confirmed not visible** ->
+    `.releaseToNormalClassification` (and state becomes
+    `.releasedToOffScreen`)
+  - **Visible-origin item, unknown visibility (not confirmed)** ->
+    `.suppress` (stay suppressed to avoid dupes)
+  - **Unknown tag (no record)** -> `.releaseToNormalClassification`
+  - **Notch-occluded hidden-origin item** -> `.suppress`
+  - Verify state transitions are applied as side effects of
+    `cacheDisposition` calls (not just return values)
+
+- [ ] **2.19 Write coordinator query method unit tests**
+  Add to `TemporaryShowCoordinatorTests.swift`:
+  - `hasActiveRecords` is `false` when empty, `true` when populated
+  - `record(for:)` returns correct record or `nil`
+  - `trackedTags` returns all registered tags
+  - `tagsAwaitingRehide` returns only `.awaitingRehide` tags
+  - `isSuppressed(_:)` matches `suppressedTags` membership
+
+- [ ] **2.20 Verify all Phase 2 tests pass**
+  Run `xcodebuild -project Ice.xcodeproj -scheme Ice test` and confirm
+  all `TemporaryShowCoordinatorTests` pass alongside Phase 1 tests.
+
 ### Phase 3: Refine ItemCache API (Low Risk)
 
 - [ ] **3.1 Add intent-based methods to `ItemCache`**
@@ -1526,6 +1736,33 @@ state. This is correct — a new show overrides any pending rehide.
 - [ ] **3.10 Run SwiftLint**
   Run `swiftlint` and fix any violations.
 
+- [ ] **3.11 Write `ItemCache` intent-based method unit tests**
+  Create `IceTests/ItemCacheTests.swift`. Use `makeItem()` from test
+  helpers to populate caches. Test:
+  - `iceBarItems(for: .hidden)` returns offScreen + hidden items
+  - `iceBarItems(for: .hidden)` with no offscreen items returns just
+    hidden items
+  - `iceBarItems(for: .visible)` returns only visible items (no
+    offscreen prepended)
+  - `iceBarItems(for: .alwaysHidden)` returns only alwaysHidden items
+  - `layoutItems(for: .visible)` returns offScreen + visible items
+  - `layoutItems(for: .visible)` with no offscreen items returns just
+    visible items
+  - `layoutItems(for: .hidden)` returns only hidden items (no
+    offscreen prepended)
+  - `allItems` returns offScreen + visible + hidden + alwaysHidden
+  - `allItems` with empty cache returns empty array
+  - `hasDisplayableItems` is `false` for empty cache
+  - `hasDisplayableItems` is `true` with only offscreen items
+  - `hasDisplayableItems` is `true` with only section items
+  - `hasDisplayableItems` is `true` with both
+  - Item ordering: offScreen items come before section items in
+    merged results
+
+- [ ] **3.12 Verify all Phase 3 tests pass**
+  Run `xcodebuild -project Ice.xcodeproj -scheme Ice test` and confirm
+  all `ItemCacheTests` pass alongside earlier tests.
+
 ### Phase 4: Cleanup & Documentation
 
 - [ ] **4.1 Remove dead code**
@@ -1555,7 +1792,13 @@ state. This is correct — a new show overrides any pending rehide.
     machine
   - Update any stale references to old types/methods
 
-- [ ] **4.6 Manual testing matrix**
+- [ ] **4.6 Run full test suite**
+  Run `xcodebuild -project Ice.xcodeproj -scheme Ice test` and confirm
+  all unit tests pass: `ScreenGeometryTests`,
+  `TemporaryShowCoordinatorTests`, `ItemCacheTests`. Verify no test
+  regressions from cleanup changes.
+
+- [ ] **4.7 Manual testing matrix**
   Test the following scenarios:
   - Non-notched display: items hidden by Ice appear in IceBar
   - Non-notched display: overflow items (many apps open) appear in
@@ -1594,3 +1837,6 @@ state. This is correct — a new show overrides any pending rehide.
 | `TemporaryItemRecord` | Struct (value type) | Dictionary subscript mutation, no reference concerns |
 | Notch geometry | Nested struct in `ScreenGeometry` | Computed once per screen, reused across cache pass |
 | Constants | Enum namespace in `ScreenGeometry` | Single location, documented with hardware context |
+| `isOffScreen` signature | Primitive params `(isOnScreen:itemBounds:)` | Fully testable without constructing system objects |
+| Test framework | Swift Testing (`@Test`, `#expect`) | Modern Apple-recommended, parameterized test support |
+| Test scope | Pure logic only, no system-dependent paths | Reliable CI-friendly tests, no flaky system state |

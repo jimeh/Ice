@@ -11,6 +11,14 @@ import Semaphore
 /// Manager for menu bar items.
 @MainActor
 final class MenuBarItemManager: ObservableObject {
+    private enum LogPrefix {
+        static let snapshotRefresh = "[snapshot-refresh]"
+        static let classification = "[classification]"
+        static let tempExposure = "[temp-exposure]"
+        static let rehide = "[rehide]"
+        static let projector = "[projector]"
+    }
+
     /// The current cache of menu bar items.
     @Published private(set) var itemCache = ItemCache(displayID: nil)
 
@@ -205,11 +213,11 @@ final class MenuBarItemManager: ObservableObject {
                     return
                 }
                 try await Task.sleep(for: self.temporaryVisibilityRefreshDelay)
-                logger.debug("Running forced post-show visibility refresh")
+                logger.debug("\(LogPrefix.snapshotRefresh, privacy: .public) Running forced post-show visibility refresh")
                 await self.cacheItemsRegardless(allowRecentMove: true)
-                logger.debug("Finished forced post-show visibility refresh")
+                logger.debug("\(LogPrefix.snapshotRefresh, privacy: .public) Finished forced post-show visibility refresh")
             } catch {
-                self?.logger.debug("Cancelled/coalesced forced post-show visibility refresh")
+                self?.logger.debug("\(LogPrefix.snapshotRefresh, privacy: .public) Cancelled/coalesced forced post-show visibility refresh")
             }
         }
     }
@@ -417,15 +425,6 @@ extension MenuBarItemManager {
 
     /// Context maintained during a menu bar item cache operation.
     private struct CacheContext {
-        /// Horizontal tolerance used when testing notch overlap.
-        private static let notchHorizontalTolerance: CGFloat = 6
-
-        /// Minimum overlap width required for notch occlusion.
-        private static let notchMinimumOverlapWidth: CGFloat = 8
-
-        /// Fraction of item width that must overlap the notch.
-        private static let notchMinimumOverlapFraction: CGFloat = 0.55
-
         let controlItems: ControlItemPair
 
         /// The frame of the notch on the screen, if present.
@@ -436,6 +435,8 @@ extension MenuBarItemManager {
         var cache: ItemCache
         var temporarilyShownItems = [(MenuBarItem, MoveDestination)]()
         var shouldClearCachedItemWindowIDs = false
+
+        private let itemClassifier = MenuBarItemClassifier()
 
         private(set) lazy var hiddenControlItemBounds = bestBounds(for: controlItems.hidden)
         private(set) lazy var alwaysHiddenControlItemBounds = controlItems.alwaysHidden.map(bestBounds)
@@ -469,89 +470,32 @@ extension MenuBarItemManager {
 
         /// Returns notch horizontal range expanded by tolerance, if available.
         func notchHorizontalRangeWithTolerance() -> ClosedRange<CGFloat>? {
-            guard let frameOfNotch else {
-                return nil
-            }
-            let minX = frameOfNotch.minX - Self.notchHorizontalTolerance
-            let maxX = frameOfNotch.maxX + Self.notchHorizontalTolerance
-            return minX...maxX
-        }
-
-        /// Returns horizontal overlap width between the item and notch range.
-        func notchOverlapWidth(itemBounds: CGRect) -> CGFloat {
-            guard let notchRange = notchHorizontalRangeWithTolerance() else {
-                return 0
-            }
-            return max(
-                0,
-                min(itemBounds.maxX, notchRange.upperBound) -
-                    max(itemBounds.minX, notchRange.lowerBound)
+            itemClassifier.offScreenVisibilityClassifier.notchHorizontalRange(
+                frameOfNotch: frameOfNotch
             )
-        }
-
-        /// Returns whether the item horizontally overlaps the notch frame.
-        func overlapsNotchHorizontally(itemBounds: CGRect) -> Bool {
-            guard let notchRange = notchHorizontalRangeWithTolerance() else {
-                return false
-            }
-            let overlapWidth = notchOverlapWidth(itemBounds: itemBounds)
-            guard overlapWidth > 0 else {
-                return false
-            }
-            let requiredOverlap = max(
-                Self.notchMinimumOverlapWidth,
-                itemBounds.width * Self.notchMinimumOverlapFraction
-            )
-            let isItemCenterBehindNotch = itemBounds.midX > notchRange.lowerBound &&
-                itemBounds.midX < notchRange.upperBound
-            return overlapWidth >= requiredOverlap &&
-                isItemCenterBehindNotch
-        }
-
-        /// Returns whether the given visible item is off-screen (hidden by
-        /// notch or app menu overflow).
-        func isOffScreen(_ item: MenuBarItem, itemBounds: CGRect) -> Bool {
-            // Item marked as not on screen by macOS (works for both notch and
-            // app menu overflow).
-            if !item.isOnScreen {
-                return true
-            }
-            // Also check whether the item overlaps the notch horizontally.
-            if overlapsNotchHorizontally(itemBounds: itemBounds) {
-                return true
-            }
-            return false
         }
 
         mutating func findSection(
             for item: MenuBarItem
-        ) -> (section: MenuBarSection.Name, isOffScreen: Bool)? {
+        ) -> (section: MenuBarSection.Name, visibility: OffScreenVisibilityClassification)? {
             lazy var itemBounds = bestBounds(for: item)
-            guard let section = MenuBarSection.Name.allCases.first(where: { section in
-                switch section {
-                case .visible:
-                    return itemBounds.minX >= hiddenControlItemBounds.maxX
-                case .hidden:
-                    if let alwaysHiddenControlItemBounds {
-                        return itemBounds.maxX <= hiddenControlItemBounds.minX &&
-                        itemBounds.minX >= alwaysHiddenControlItemBounds.maxX
-                    } else {
-                        return itemBounds.maxX <= hiddenControlItemBounds.minX
-                    }
-                case .alwaysHidden:
-                    if let alwaysHiddenControlItemBounds {
-                        return itemBounds.maxX <= alwaysHiddenControlItemBounds.minX
-                    } else {
-                        return false
-                    }
-                }
-            }) else {
+            let controlBounds = MenuBarControlItemBounds(
+                hidden: hiddenControlItemBounds,
+                alwaysHidden: alwaysHiddenControlItemBounds
+            )
+
+            guard let classification = itemClassifier.classify(
+                item: item,
+                itemBounds: itemBounds,
+                controlBounds: controlBounds,
+                frameOfNotch: frameOfNotch
+            ) else {
                 return nil
             }
-
-            let isOffScreen = section == .visible &&
-                isOffScreen(item, itemBounds: itemBounds)
-            return (section, isOffScreen)
+            return (
+                section: classification.section,
+                visibility: classification.visibility
+            )
         }
     }
 
@@ -574,7 +518,9 @@ extension MenuBarItemManager {
 
         for item in items where context.isValidForCaching(item) {
             if item.sourcePID == nil {
-                logger.warning("Missing sourcePID for \(item.logString, privacy: .public)")
+                logger.warning(
+                    "\(LogPrefix.classification, privacy: .public) Missing sourcePID for \(item.logString, privacy: .public)"
+                )
                 context.shouldClearCachedItemWindowIDs = true
             }
 
@@ -583,27 +529,31 @@ extension MenuBarItemManager {
             if let temp = temporarilyShownItemContexts.first(where: { $0.tag == item.tag }) {
                 let tempItemBounds = context.bestBounds(for: item)
                 let notchRange = context.notchHorizontalRangeWithTolerance()
-                let isActivelyVisible = if let (section, isOffScreen) = sectionInfo {
-                    section == .visible && !isOffScreen
+                let isActivelyVisible = if let (section, visibility) = sectionInfo {
+                    section == .visible && !visibility.isOffScreen
                 } else {
                     true
                 }
-                let isConfirmedNotActivelyVisible = if let (section, isOffScreen) = sectionInfo {
-                    section != .visible || isOffScreen
+                let isConfirmedNotActivelyVisible = if let (section, visibility) = sectionInfo {
+                    section != .visible || visibility.isOffScreen
                 } else {
                     false
                 }
-                let isNotchOccluded = if let (section, isOffScreen) = sectionInfo {
-                    section == .visible &&
-                        isOffScreen &&
-                        item.isOnScreen &&
-                        context.overlapsNotchHorizontally(itemBounds: tempItemBounds)
+                let isNotchOccluded = if let (section, visibility) = sectionInfo {
+                    if section != .visible {
+                        false
+                    } else if case .offScreen(.notchOccluded) = visibility {
+                        true
+                    } else {
+                        false
+                    }
                 } else {
                     false
                 }
                 if isNotchOccluded, let notchRange {
                     logger.debug(
                         """
+                        \(LogPrefix.classification, privacy: .public) \
                         Classified temporary item as off-screen due notch overlap \
                         \(item.logString, privacy: .public) with itemX: \
                         \(tempItemBounds.minX, privacy: .public)...\
@@ -628,6 +578,7 @@ extension MenuBarItemManager {
                         if didQueue, isNotchOccluded, let notchRange {
                             logger.debug(
                                 """
+                                \(LogPrefix.tempExposure, privacy: .public) \
                                 Queued immediate rehide for notch-occluded temporary item: \
                                 \(item.logString, privacy: .public), itemX: \
                                 \(tempItemBounds.minX, privacy: .public)...\
@@ -651,6 +602,7 @@ extension MenuBarItemManager {
                     if !isConfirmedNotActivelyVisible {
                         logger.debug(
                             """
+                            \(LogPrefix.tempExposure, privacy: .public) \
                             Holding visible-origin temporary item suppressed due \
                             unconfirmed visibility state: \
                             \(item.logString, privacy: .public)
@@ -662,6 +614,7 @@ extension MenuBarItemManager {
                     if isNotchOccluded, let notchRange {
                         logger.debug(
                             """
+                            \(LogPrefix.tempExposure, privacy: .public) \
                             Visible-origin temporary item transitioned behind notch and \
                             will return to normal cache classification: \
                             \(item.logString, privacy: .public), itemX: \
@@ -674,6 +627,7 @@ extension MenuBarItemManager {
                     } else {
                         logger.debug(
                             """
+                            \(LogPrefix.tempExposure, privacy: .public) \
                             Visible-origin temporary item is no longer actively visible \
                             and will return to normal cache classification: \
                             \(item.logString, privacy: .public)
@@ -685,8 +639,8 @@ extension MenuBarItemManager {
                 }
             }
 
-            if let (section, isOffScreen) = sectionInfo {
-                if isOffScreen {
+            if let (section, visibility) = sectionInfo {
+                if visibility.isOffScreen {
                     context.cache.addOffScreenItem(item)
                 } else {
                     context.cache[section].append(item)
@@ -694,7 +648,9 @@ extension MenuBarItemManager {
                 continue
             }
 
-            logger.warning("Couldn't find section for caching \(item.logString, privacy: .public)")
+            logger.warning(
+                "\(LogPrefix.classification, privacy: .public) Couldn't find section for caching \(item.logString, privacy: .public)"
+            )
             context.shouldClearCachedItemWindowIDs = true
         }
 
@@ -703,7 +659,7 @@ extension MenuBarItemManager {
         }
 
         if context.shouldClearCachedItemWindowIDs {
-            logger.info("Clearing cached menu bar item windowIDs")
+            logger.info("\(LogPrefix.snapshotRefresh, privacy: .public) Clearing cached menu bar item windowIDs")
             await cacheActor.clearCachedItemWindowIDs() // Ensure next cache isn't skipped.
         }
 
@@ -717,12 +673,12 @@ extension MenuBarItemManager {
         scheduleImmediateRehideIfNeeded()
 
         guard itemCache != context.cache else {
-            logger.debug("Not updating menu bar item cache, as items haven't changed")
+            logger.debug("\(LogPrefix.snapshotRefresh, privacy: .public) Not updating menu bar item cache, as items haven't changed")
             return
         }
 
         itemCache = context.cache
-        logger.debug("Updated menu bar item cache")
+        logger.debug("\(LogPrefix.snapshotRefresh, privacy: .public) Updated menu bar item cache")
     }
 
     /// Caches the current menu bar items, regardless of whether the
@@ -741,11 +697,11 @@ extension MenuBarItemManager {
             }
 
             guard allowRecentMove || !lastMoveOperationOccurred(within: .seconds(1)) else {
-                logger.debug("Skipping menu bar item cache due to recent item movement")
+                logger.debug("\(LogPrefix.snapshotRefresh, privacy: .public) Skipping menu bar item cache due to recent item movement")
                 return
             }
             if allowRecentMove {
-                logger.debug("Bypassing recent-move cache skip for forced refresh")
+                logger.debug("\(LogPrefix.snapshotRefresh, privacy: .public) Bypassing recent-move cache skip for forced refresh")
             }
 
             let displayID = Bridging.getActiveMenuBarDisplayID()
@@ -756,7 +712,9 @@ extension MenuBarItemManager {
 
             guard let controlItems = ControlItemPair(items: &items) else {
                 // ???: Is clearing the cache the best thing to do here?
-                logger.warning("Missing control item for hidden section, clearing menu bar item cache")
+                logger.warning(
+                    "\(LogPrefix.snapshotRefresh, privacy: .public) Missing control item for hidden section, clearing menu bar item cache"
+                )
                 itemCache = ItemCache(displayID: nil)
                 return
             }
@@ -1936,14 +1894,16 @@ extension MenuBarItemManager {
             return
         }
         let interval = interval ?? appState.settings.advanced.tempShowInterval
-        logger.debug("Running rehide timer for interval: \(interval, format: .fixed, privacy: .public)")
+        logger.debug(
+            "\(LogPrefix.rehide, privacy: .public) Running rehide timer for interval: \(interval, format: .fixed, privacy: .public)"
+        )
         rehideTimer?.invalidate()
         rehideTimer = .scheduledTimer(withTimeInterval: interval, repeats: false) { [weak self] timer in
             guard let self else {
                 timer.invalidate()
                 return
             }
-            logger.debug("Rehide timer fired")
+            logger.debug("\(LogPrefix.rehide, privacy: .public) Rehide timer fired")
             Task {
                 await self.rehideTemporarilyShownItems()
             }
@@ -1995,7 +1955,7 @@ extension MenuBarItemManager {
             appState.hidEventManager.startAll()
         }
 
-        logger.debug("Temporarily showing \(item.logString, privacy: .public)")
+        logger.debug("\(LogPrefix.tempExposure, privacy: .public) Temporarily showing \(item.logString, privacy: .public)")
 
         do {
             try await move(item: item, to: .leftOfItem(targetItem))
@@ -2132,7 +2092,7 @@ extension MenuBarItemManager {
         }
 
         guard !contextsToRehide.contains(where: { $0.isShowingInterface }) else {
-            logger.debug("Menu bar item interface is shown, so waiting to rehide")
+            logger.debug("\(LogPrefix.rehide, privacy: .public) Menu bar item interface is shown, so waiting to rehide")
             if targetTags == nil {
                 runRehideTimer(for: retryInterval)
             } else {
@@ -2142,7 +2102,7 @@ extension MenuBarItemManager {
             return
         }
         guard hasUserPausedInput(for: .milliseconds(250)) else {
-            logger.debug("Found recent user input, so waiting to rehide")
+            logger.debug("\(LogPrefix.rehide, privacy: .public) Found recent user input, so waiting to rehide")
             if targetTags == nil {
                 runRehideTimer(for: 1)
             } else {
@@ -2171,7 +2131,7 @@ extension MenuBarItemManager {
 
         await eventSleep(for: .milliseconds(250))
 
-        logger.debug("Rehiding temporarily shown items")
+        logger.debug("\(LogPrefix.rehide, privacy: .public) Rehiding temporarily shown items")
 
         MouseHelpers.hideCursor()
         defer {
@@ -2213,7 +2173,7 @@ extension MenuBarItemManager {
         }
 
         if failedContexts.isEmpty {
-            logger.debug("All items were successfully rehidden")
+            logger.debug("\(LogPrefix.rehide, privacy: .public) All items were successfully rehidden")
         } else {
             let failedTags = Set(failedContexts.map(\.tag))
             logger.error(

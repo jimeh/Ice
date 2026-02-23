@@ -1848,69 +1848,77 @@ Status convention:
 Goal: lock in current behavior and create safe test seams before structural
 changes.
 
-- [ ] Create a refactor tracking checklist/issues list (phase-by-phase)
-- [ ] Copy/refine manual test matrix from `docs/agents/research.md` into a
+- [x] Create a refactor tracking checklist/issues list (phase-by-phase)
+- [x] Copy/refine manual test matrix from `docs/agents/research.md` into a
   working QA checklist for refactor validation
-- [ ] Identify branch-critical behaviors to log/assert during migration:
+- [x] Identify branch-critical behaviors to log/assert during migration:
   - off-screen classification reason
   - temp suppression reason
   - rehide scheduling reason
   - rehide success/failure + correction reason
-- [ ] Add/standardize debug log categories or message prefixes for:
+- [x] Add/standardize debug log categories or message prefixes for:
   - snapshot refresh
   - classification
   - temporary exposure reducer/coordinator
   - rehide worker
   - projector
-- [ ] Add a unit test target for pure logic (if none exists and project setup
+- [x] Add a unit test target for pure logic (if none exists and project setup
   allows)
-- [ ] Add test support fixtures/helpers for synthetic menu bar bounds and notch
+- [x] Add test support fixtures/helpers for synthetic menu bar bounds and notch
   geometry
-- [ ] Add baseline unit tests for extracted-soon logic candidates (even if
+- [x] Add baseline unit tests for extracted-soon logic candidates (even if
   implemented inline temporarily):
   - notch overlap threshold behavior
   - section classification from bounds
   - off-screen-aware ordering/projection expectations
-- [ ] Add a short "refactor validation protocol" note in `docs/agents/plan.md`
+- [x] Add a short "refactor validation protocol" note in `docs/agents/plan.md`
   or a sibling doc (how to run manual matrix + what to compare)
-- [ ] Confirm baseline branch passes:
+- [x] Confirm baseline branch passes:
   - `swiftlint --strict`
   - debug build
   - release build (if practical before starting)
 
+Baseline status recorded (2026-02-23):
+- `swiftlint --strict` passed
+- `xcodebuild -project Ice.xcodeproj -scheme Ice -configuration Debug` passed
+- `xcodebuild -project Ice.xcodeproj -scheme Ice -configuration Release` passed
+  (with pre-existing `ScreenCapture` deprecation warnings)
+- `Tools/RefactorLogicTests` SwiftPM harness added for pure logic tests
+- `swift test` in `Tools/RefactorLogicTests` passed (11 tests)
+
 Exit criteria:
 
-- [ ] Manual matrix is documented and runnable
-- [ ] At least minimal unit-test scaffolding exists for pure logic
-- [ ] Baseline lint/build status recorded
+- [x] Manual matrix is documented and runnable
+- [x] At least minimal unit-test scaffolding exists for pure logic
+- [x] Baseline lint/build status recorded
 
 ### Phase 1 TODO: Extract Pure Classification Types (No Behavior Change)
 
 Goal: isolate section/off-screen classification from `MenuBarItemManager`
 without changing behavior.
 
-- [ ] Create `Snapshot` folder/module files for classification types:
+- [x] Create `Snapshot` folder/module files for classification types:
   - `NotchOcclusionHeuristics`
   - `MenuBarSectionClassifier`
   - `OffScreenVisibilityClassifier`
   - `MenuBarItemClassifier`
-- [ ] Port current notch overlap math into `OffScreenVisibilityClassifier`
+- [x] Port current notch overlap math into `OffScreenVisibilityClassifier`
   exactly (same thresholds and tolerance)
-- [ ] Preserve the branch's current notch heuristics defaults (`6`, `8`, `0.55`)
-- [ ] Model off-screen reasons (`systemReportedNotOnScreen`, `notchOccluded`)
+- [x] Preserve the branch's current notch heuristics defaults (`6`, `8`, `0.55`)
+- [x] Model off-screen reasons (`systemReportedNotOnScreen`, `notchOccluded`)
   even if legacy cache still stores off-screen separately
-- [ ] Replace `CacheContext` inline methods with classifier calls:
+- [x] Replace `CacheContext` inline methods with classifier calls:
   - section finding
   - off-screen determination
   - notch overlap helper checks used for logs/diagnostics
-- [ ] Keep existing `ItemCache` storage and APIs unchanged in this phase
-- [ ] Add unit tests for classifiers:
+- [x] Keep existing `ItemCache` storage and APIs unchanged in this phase
+- [x] Add unit tests for classifiers:
   - visible/hidden/alwaysHidden boundaries
   - missing `alwaysHidden` control item cases
   - notch overlap below/at/above thresholds
   - center-under-notch requirement
   - `isOnScreen == false` always off-screen
-- [ ] Add regression tests covering "near notch but should remain on-screen"
+- [x] Add regression tests covering "near notch but should remain on-screen"
   false-positive scenarios
 - [ ] Validate no behavior drift via manual checks:
   - off-screen item surfaces in IceBar
@@ -1918,8 +1926,8 @@ without changing behavior.
 
 Exit criteria:
 
-- [ ] `MenuBarItemManager` no longer owns raw notch geometry math/classification
-- [ ] Classifier tests pass and match existing behavior
+- [x] `MenuBarItemManager` no longer owns raw notch geometry math/classification
+- [x] Classifier tests pass and match existing behavior
 - [ ] Manual behavior unchanged
 
 ### Phase 2 TODO: Introduce `ObservedMenuBarSnapshot` in Parallel (Shadow Mode)

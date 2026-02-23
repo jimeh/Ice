@@ -37,7 +37,14 @@ domain concepts, and search hints.
 
 ## Testing
 
-No unit tests. Manual testing required.
+Pure-logic unit tests live in `Tools/RefactorLogicTests` (SwiftPM).
+Source files are symlinked from `Ice/MenuBar/MenuBarItems/Snapshot/`.
+
+```bash
+cd Tools/RefactorLogicTests && swift test
+```
+
+No Xcode test target yet. Manual testing required for UI/integration.
 
 ## Discoveries
 

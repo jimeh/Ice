@@ -2029,21 +2029,21 @@ Exit criteria:
 Goal: move low-level move/click/event side effects out of `MenuBarItemManager`
 with no behavior change.
 
-- [ ] Create `Actions/MenuBarItemActionPerformer.swift`
-- [ ] Move event helper methods into performer:
+- [x] Create `Actions/MenuBarItemActionPerformer.swift`
+- [x] Move event helper methods into performer:
   - event source creation/cache
   - barrier/scromble posting
   - event sleep helpers (if tied to action execution)
   - click event synthesis helpers
-- [ ] Move move/click implementations into performer while preserving retry
+- [x] Move move/click implementations into performer while preserving retry
   behavior and logging semantics
-- [ ] Move move timeout cache / adaptation state into performer
-- [ ] Move `lastMoveOperationTimestamp` ownership into performer
-- [ ] Expose performer status hooks:
+- [x] Move move timeout cache / adaptation state into performer
+- [x] Move `lastMoveOperationTimestamp` ownership into performer
+- [x] Expose performer status hooks:
   - `lastMoveOccurred(within:)`
   - `lastMoveOperationTimestamp` (read-only)
-- [ ] Update `MenuBarItemManager` public methods to delegate to performer
-- [ ] Preserve `@MainActor`/threading assumptions and event semaphore behavior
+- [x] Update `MenuBarItemManager` public methods to delegate to performer
+- [x] Preserve `@MainActor`/threading assumptions and event semaphore behavior
 - [ ] Add performer-focused tests where feasible (pure pieces only)
 - [ ] Run manual interaction tests:
   - click left/right from IceBar
@@ -2053,55 +2053,55 @@ with no behavior change.
 
 Exit criteria:
 
-- [ ] `MenuBarItemManager` no longer contains low-level event pipeline details
+- [x] `MenuBarItemManager` no longer contains low-level event pipeline details
 - [ ] Move/click behavior unchanged in manual validation
-- [ ] Refresh/image-cache recent-move checks work via performer hooks
+- [x] Refresh/image-cache recent-move checks work via performer hooks
 
 ### Phase 5 TODO: Introduce `TemporaryExposureCoordinator` (Adapter Mode)
 
 Goal: replace temp-show set bookkeeping with an explicit coordinator/reducer
 while preserving current semantics and public API.
 
-- [ ] Create `TemporaryExposure` folder and base types:
+- [x] Create `TemporaryExposure` folder and base types:
   - `TemporaryExposureSession`
   - `TemporaryExposureCoordinatorState`
   - `RehideWorkerState`
   - enums for `SessionPhase`, `ObservedTemporaryVisibility`,
     `InterfacePresentationState`, `RehideState`, `RehidePriority`,
     `RehideBlocker`
-- [ ] Define `TemporaryExposureEvent` and `TemporaryExposureEffect`
-- [ ] Implement `TemporaryExposureReducer` skeleton with no-op/limited effects
+- [x] Define `TemporaryExposureEvent` and `TemporaryExposureEffect`
+- [x] Implement `TemporaryExposureReducer` skeleton with no-op/limited effects
   to establish event loop pattern
-- [ ] Implement `TemporaryExposureCoordinator.send(_:)` store loop:
+- [x] Implement `TemporaryExposureCoordinator.send(_:)` store loop:
   - reducer
   - state replace
   - publish derived compatibility state
   - effect execution callback path
-- [ ] Implement derived compatibility publication for
+- [x] Implement derived compatibility publication for
   `temporarilyShownItemTags` from session state (do not store as source of truth)
-- [ ] Introduce `TemporaryExposureSuppressionPolicy` and derive suppression sets
+- [x] Introduce `TemporaryExposureSuppressionPolicy` and derive suppression sets
   (initially only for compatibility publishing)
-- [ ] Mirror existing temp context data into session model:
+- [x] Mirror existing temp context data into session model:
   - tag
   - origin section
   - return destination (legacy)
   - shown interface window
   - attempts/retry info
-- [ ] Keep existing timer/rehide imperative path temporarily if needed, but route
+- [x] Keep existing timer/rehide imperative path temporarily if needed, but route
   state transitions through coordinator events first
-- [ ] Add reducer unit tests for core branch semantics:
+- [x] Add reducer unit tests for core branch semantics:
   - hidden-origin off-screen -> immediate rehide queued + suppressed
   - visible-origin no longer visible -> projectable again
   - in-flight rehide stays suppressed
   - explicit remove cancels future rehide
   - duplicate show requests coalesce or replace cleanly
-- [ ] Add debug assertions for state invariants (from plan)
+- [x] Add debug assertions for state invariants (from plan)
 
 Exit criteria:
 
-- [ ] Temp session state is explicit and reducer-driven
-- [ ] `temporarilyShownItemTags` is derived compatibility state
-- [ ] Core reducer tests cover branch-critical transitions
+- [x] Temp session state is explicit and reducer-driven
+- [x] `temporarilyShownItemTags` is derived compatibility state
+- [x] Core reducer tests cover branch-critical transitions
 
 ### Phase 6 TODO: Migrate Temporary Show / Rehide to Planner + Scheduler
 

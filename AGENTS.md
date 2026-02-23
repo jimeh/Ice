@@ -38,7 +38,8 @@ domain concepts, and search hints.
 ## Testing
 
 Pure-logic unit tests live in `Tools/RefactorLogicTests` (SwiftPM).
-Source files are symlinked from `Ice/MenuBar/MenuBarItems/Snapshot/`.
+Source files are symlinked from `Ice/MenuBar/MenuBarItems/Snapshot/`
+and `Ice/MenuBar/MenuBarItems/TemporaryExposure/`.
 
 ```bash
 cd Tools/RefactorLogicTests && swift test

@@ -1935,7 +1935,7 @@ Exit criteria:
 Goal: build a normalized truth model while legacy `ItemCache` remains the live
 source for consumers.
 
-- [ ] Add snapshot model types:
+- [x] Add snapshot model types:
   - `ObservedMenuBarSnapshot`
   - `MenuBarScreenContext`
   - `MenuBarControlItems`
@@ -1943,62 +1943,74 @@ source for consumers.
   - `MenuBarItemVisibility`
   - `OffScreenReason`
   - `SnapshotDiagnostics` (+ support types)
-- [ ] Implement `MenuBarSnapshotBuilder` to:
+- [x] Implement `MenuBarSnapshotBuilder` to:
   - fetch raw items
   - extract control items
   - collect screen context (active display, notch frame, app menu frame)
   - classify items using Phase 1 classifiers
   - capture fingerprint/window ID ordering
   - collect diagnostics for dropped/unclassifiable items
-- [ ] Decide and document snapshot ordering guarantees (global and per-section)
-- [ ] Publish `observedSnapshot` from `MenuBarItemManager` in parallel with
+- [x] Decide and document snapshot ordering guarantees (global and per-section)
+- [x] Publish `observedSnapshot` from `MenuBarItemManager` in parallel with
   existing `itemCache`
-- [ ] Add debug-only parity comparator utility:
+- [x] Add debug-only parity comparator utility:
   - compare legacy visible ordering vs snapshot-derived visible/on-screen + off
     screen splits
   - compare hidden and alwaysHidden membership
   - compare displayability semantics
-- [ ] Log parity mismatches with enough detail to debug (tags, sections,
+- [x] Log parity mismatches with enough detail to debug (tags, sections,
   off-screen reasons, ordering deltas)
-- [ ] Keep parity comparator non-fatal initially
-- [ ] Add characterization tests for snapshot builder using synthetic fixtures
+- [x] Keep parity comparator non-fatal initially
+- [x] Add characterization tests for snapshot builder using synthetic fixtures
   (if builder can be fed fixture inputs)
 - [ ] Validate shadow snapshot on manual scenarios:
   - notch overflow
   - app-menu overflow
   - overflow-only hidden rendering scenario
 
+Snapshot ordering guarantees (implemented 2026-02-23):
+
+- `rawWindowIDOrdering` preserves the raw fetch ordering used by legacy cache
+  skip/parity checks (`currentItemWindowIDs` when supplied, otherwise fetched
+  items reversed to match legacy behavior).
+- `ObservedMenuBarSnapshot.items` preserves relative source order of
+  non-control items after filtering/dropping/unclassifiable removals.
+- Section projections (`visibleOnScreenItems`, `visibleOffScreenItems`,
+  `items(in:)`) preserve stable relative order by filtering `items` only.
+- `fingerprintOrdering` is a 1:1 ordered projection of `items` and is intended
+  for parity/debug tooling rather than display.
+
 Exit criteria:
 
-- [ ] Snapshot builds in parallel without changing UI behavior
+- [x] Snapshot builds in parallel without changing UI behavior
 - [ ] Parity comparator shows no unexpected mismatches in core scenarios
-- [ ] Snapshot models are stable enough for projector work
+- [x] Snapshot models are stable enough for projector work
 
 ### Phase 3 TODO: Add `MenuBarPresentationProjector` + Legacy Adapter
 
 Goal: centralize surface-specific behavior while preserving existing consumers.
 
-- [ ] Add `MenuBarPresentationSurface` enum
-- [ ] Add `MenuBarPresentationProjector`
-- [ ] Implement explicit surface policies for:
+- [x] Add `MenuBarPresentationSurface` enum
+- [x] Add `MenuBarPresentationProjector`
+- [x] Implement explicit surface policies for:
   - IceBar (visible / hidden / alwaysHidden)
   - LayoutBar (visible / hidden / alwaysHidden)
   - Search (visible / hidden / alwaysHidden)
   - ImageCapture (visible / hidden / alwaysHidden)
-- [ ] Encode visible off-screen inclusion rules explicitly (prepend behavior
+- [x] Encode visible off-screen inclusion rules explicitly (prepend behavior
   where applicable)
-- [ ] Encode temporary suppression hook points (even if source still comes from
+- [x] Encode temporary suppression hook points (even if source still comes from
   legacy `temporarilyShownItemTags` initially)
-- [ ] Add projector unit tests:
+- [x] Add projector unit tests:
   - hidden IceBar prepends visible off-screen items
   - visible LayoutBar includes visible off-screen items
   - search visible includes visible off-screen items
   - hidden/alwaysHidden sections exclude visible off-screen unless intended
   - stable ordering expectations
-- [ ] Add `LegacyItemCacheAdapter` backed by snapshot + projector
-- [ ] Rewire `MenuBarItemManager.itemCache` publication to use adapter output
+- [x] Add `LegacyItemCacheAdapter` backed by snapshot + projector
+- [x] Rewire `MenuBarItemManager.itemCache` publication to use adapter output
   while preserving current `ItemCache` API shape for callers
-- [ ] Verify parity between legacy helper outputs and adapter/projector outputs
+- [x] Verify parity between legacy helper outputs and adapter/projector outputs
   via debug comparator
 - [ ] Validate consumer behavior manually (no caller changes yet):
   - IceBar hidden section
@@ -2008,8 +2020,8 @@ Goal: centralize surface-specific behavior while preserving existing consumers.
 
 Exit criteria:
 
-- [ ] Surface behavior is defined centrally in projector
-- [ ] Existing consumers still work through compatibility adapter
+- [x] Surface behavior is defined centrally in projector
+- [x] Existing consumers still work through compatibility adapter
 - [ ] No user-visible regression in off-screen handling
 
 ### Phase 4 TODO: Extract `MenuBarItemActionPerformer`

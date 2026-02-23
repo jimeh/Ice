@@ -22,6 +22,9 @@ final class MenuBarItemManager: ObservableObject {
     /// The current cache of menu bar items.
     @Published private(set) var itemCache = ItemCache(displayID: nil)
 
+    /// Shadow snapshot built in parallel with the legacy cache.
+    @Published private(set) var observedSnapshot: ObservedMenuBarSnapshot?
+
     /// Logger for the menu bar item manager.
     private nonisolated let logger = Logger.menuBarItemManager
 
@@ -30,6 +33,17 @@ final class MenuBarItemManager: ObservableObject {
 
     /// Actor for managing menu bar item cache operations.
     private let cacheActor = CacheActor()
+
+    /// Builder for normalized menu bar snapshots.
+    private let snapshotBuilder = MenuBarSnapshotBuilder()
+
+    /// Projector for surface-specific snapshot presentations.
+    private let presentationProjector = MenuBarPresentationProjector()
+
+    #if DEBUG
+    /// Comparator for snapshot/legacy parity checks in debug builds.
+    private let snapshotParityComparator = MenuBarSnapshotParityComparator()
+    #endif
 
     /// Contexts for temporarily shown menu bar items.
     private var temporarilyShownItemContexts = [TemporarilyShownItemContext]() {
@@ -504,17 +518,30 @@ extension MenuBarItemManager {
     private func uncheckedCacheItems(
         items: [MenuBarItem],
         controlItems: ControlItemPair,
-        displayID: CGDirectDisplayID?,
-        frameOfNotch: CGRect?
+        screenContext: MenuBarScreenContext,
+        rawWindowIDOrdering: [CGWindowID]
     ) async {
         var context = CacheContext(
             controlItems: controlItems,
-            displayID: displayID,
-            frameOfNotch: frameOfNotch
+            displayID: screenContext.displayID,
+            frameOfNotch: screenContext.frameOfNotch
         )
         var suppressedTempTags = Set<MenuBarItemTag>()
         var activeVisibleTempTags = Set<MenuBarItemTag>()
         var queuedImmediateTags = Set<MenuBarItemTag>()
+        let snapshotControlItems = MenuBarControlItems(
+            hidden: controlItems.hidden,
+            alwaysHidden: controlItems.alwaysHidden,
+            hiddenBounds: context.hiddenControlItemBounds,
+            alwaysHiddenBounds: context.alwaysHiddenControlItemBounds
+        )
+        let nextObservedSnapshot = snapshotBuilder.build(
+            items: items,
+            controlItems: snapshotControlItems,
+            screenContext: screenContext,
+            rawWindowIDOrdering: rawWindowIDOrdering,
+            bestBounds: { context.bestBounds(for: $0) }
+        )
 
         for item in items where context.isValidForCaching(item) {
             if item.sourcePID == nil {
@@ -672,12 +699,43 @@ extension MenuBarItemManager {
         activeTemporarilyShownTags = suppressedTempTags
         scheduleImmediateRehideIfNeeded()
 
-        guard itemCache != context.cache else {
+        let itemCacheAdapter = LegacyItemCacheAdapter(
+            snapshot: nextObservedSnapshot,
+            projector: presentationProjector,
+            temporarilySuppressedTags: suppressedTempTags,
+            temporaryInsertions: context.temporarilyShownItems
+        )
+        let nextItemCache = itemCacheAdapter.makeItemCache()
+
+        if observedSnapshot != nextObservedSnapshot {
+            observedSnapshot = nextObservedSnapshot
+            logger.debug(
+                """
+                \(LogPrefix.snapshotRefresh, privacy: .public) Updated shadow \
+                observed snapshot (items: \(nextObservedSnapshot.items.count, privacy: .public), \
+                diagnostics: \(nextObservedSnapshot.diagnostics.hasIssues, privacy: .public))
+                """
+            )
+        }
+
+        guard itemCache != nextItemCache else {
+            logSnapshotParityIfNeeded(
+                legacyCache: context.cache,
+                adapterCache: nextItemCache,
+                snapshot: nextObservedSnapshot,
+                adapter: itemCacheAdapter
+            )
             logger.debug("\(LogPrefix.snapshotRefresh, privacy: .public) Not updating menu bar item cache, as items haven't changed")
             return
         }
 
-        itemCache = context.cache
+        itemCache = nextItemCache
+        logSnapshotParityIfNeeded(
+            legacyCache: context.cache,
+            adapterCache: nextItemCache,
+            snapshot: nextObservedSnapshot,
+            adapter: itemCacheAdapter
+        )
         logger.debug("\(LogPrefix.snapshotRefresh, privacy: .public) Updated menu bar item cache")
     }
 
@@ -704,10 +762,11 @@ extension MenuBarItemManager {
                 logger.debug("\(LogPrefix.snapshotRefresh, privacy: .public) Bypassing recent-move cache skip for forced refresh")
             }
 
-            let displayID = Bridging.getActiveMenuBarDisplayID()
-            var items = await MenuBarItem.getMenuBarItems(option: .activeSpace)
-
-            let itemWindowIDs = currentItemWindowIDs ?? items.reversed().map { $0.windowID }
+            let liveCapture = await snapshotBuilder.captureActiveMenuBarInput(
+                currentItemWindowIDs: currentItemWindowIDs
+            )
+            var items = liveCapture.rawItems
+            let itemWindowIDs = liveCapture.rawWindowIDOrdering
             await cacheActor.updateCachedItemWindowIDs(itemWindowIDs)
 
             guard let controlItems = ControlItemPair(items: &items) else {
@@ -715,26 +774,17 @@ extension MenuBarItemManager {
                 logger.warning(
                     "\(LogPrefix.snapshotRefresh, privacy: .public) Missing control item for hidden section, clearing menu bar item cache"
                 )
+                observedSnapshot = nil
                 itemCache = ItemCache(displayID: nil)
                 return
             }
-
-            // Get notch frame from screen with active menu bar.
-            let frameOfNotch: CGRect? = {
-                guard let displayID else {
-                    return nil
-                }
-                return NSScreen.screens
-                    .first { $0.displayID == displayID }?
-                    .frameOfNotch
-            }()
 
             await enforceControlItemOrder(controlItems: controlItems)
             await uncheckedCacheItems(
                 items: items,
                 controlItems: controlItems,
-                displayID: displayID,
-                frameOfNotch: frameOfNotch
+                screenContext: liveCapture.screenContext,
+                rawWindowIDOrdering: itemWindowIDs
             )
         }
     }
@@ -754,6 +804,44 @@ extension MenuBarItemManager {
         if await cacheActor.cachedItemWindowIDs != itemWindowIDs {
             await cacheItemsRegardless(itemWindowIDs)
         }
+    }
+
+    /// Logs non-fatal parity mismatches between legacy cache and shadow snapshot.
+    private func logSnapshotParityIfNeeded(
+        legacyCache: ItemCache,
+        adapterCache: ItemCache,
+        snapshot: ObservedMenuBarSnapshot,
+        adapter: LegacyItemCacheAdapter
+    ) {
+        #if DEBUG
+        let adapterMismatches = snapshotParityComparator.compare(
+            legacyCache: legacyCache,
+            adapterCache: adapterCache,
+            adapter: adapter
+        )
+        let snapshotMismatches: [MenuBarSnapshotParityComparator.Mismatch]
+        if temporarilyShownItemContexts.isEmpty, immediateRehideTags.isEmpty {
+            snapshotMismatches = snapshotParityComparator.compare(
+                legacyCache: legacyCache,
+                snapshot: snapshot
+            )
+        } else {
+            snapshotMismatches = []
+        }
+        let mismatches = adapterMismatches + snapshotMismatches
+        guard !mismatches.isEmpty else { return }
+
+        let mismatchDetails = mismatches.map { mismatch in
+            "[\(mismatch.category)] \(mismatch.details)"
+        }
+        .joined(separator: " | ")
+        logger.debug(
+            """
+            \(LogPrefix.projector, privacy: .public) Shadow snapshot parity \
+            mismatch: \(mismatchDetails, privacy: .public)
+            """
+        )
+        #endif
     }
 }
 

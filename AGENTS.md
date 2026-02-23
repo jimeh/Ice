@@ -69,3 +69,7 @@ No Xcode test target yet. Manual testing required for UI/integration.
 - Treating any notch X-overlap as off-screen is too aggressive and can
   duplicate items in menu bar + Ice Bar; require meaningful overlap and
   center-under-notch before classifying notch occlusion.
+- `Ice.xcodeproj` uses filesystem-synchronized root groups
+  (`PBXFileSystemSynchronizedRootGroup`), so new Swift files under the `Ice/`
+  tree are automatically included in the app target without manual source-file
+  entries in `project.pbxproj` (exceptions still apply).

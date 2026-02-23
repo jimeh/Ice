@@ -221,10 +221,7 @@ final class MenuBarItemImageCache: ObservableObject {
         in section: MenuBarSection.Name,
         from itemCache: MenuBarItemManager.ItemCache
     ) -> [MenuBarItem] {
-        if section == .hidden {
-            return itemCache.hiddenItemsIncludingOffScreen()
-        }
-        return itemCache.managedItems(for: section)
+        return itemCache.iceBarItems(for: section)
     }
 
     /// Captures the given menu bar items and returns a dictionary containing the
@@ -356,11 +353,7 @@ final class MenuBarItemImageCache: ObservableObject {
         }
         let itemCache = appState?.itemManager.itemCache
         let items: [MenuBarItem]
-        if section == .hidden {
-            items = itemCache?.hiddenItemsIncludingOffScreen() ?? []
-        } else {
-            items = itemCache?.managedItems(for: section) ?? []
-        }
+        items = itemCache?.iceBarItems(for: section) ?? []
         guard !items.isEmpty else {
             return false
         }

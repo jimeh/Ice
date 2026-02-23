@@ -159,6 +159,27 @@ struct MenuBarItem: CustomStringConvertible {
         "<\(tag) (windowID: \(windowID))>"
     }
 
+    /// Creates a menu bar item with explicit parameters.
+    ///
+    /// Intended for testing; accessible via `@testable import`.
+    init(
+        tag: MenuBarItemTag,
+        windowID: CGWindowID,
+        ownerPID: pid_t,
+        sourcePID: pid_t?,
+        bounds: CGRect,
+        title: String?,
+        isOnScreen: Bool
+    ) {
+        self.tag = tag
+        self.windowID = windowID
+        self.ownerPID = ownerPID
+        self.sourcePID = sourcePID
+        self.bounds = bounds
+        self.title = title
+        self.isOnScreen = isOnScreen
+    }
+
     /// Creates a menu bar item without checks.
     ///
     /// This initializer does not perform validity checks on its parameters.

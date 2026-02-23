@@ -1363,7 +1363,7 @@ Tests run in the same process as XCTest but with cleaner syntax.
 
 ### Phase 0: Test Infrastructure Setup
 
-- [ ] **0.1 Add `IceTests` unit test target to Xcode project**
+- [x] **0.1 Add `IceTests` unit test target to Xcode project**
   Add a unit test bundle target `IceTests` to `Ice.xcodeproj`:
   - Target type: Unit Testing Bundle
   - Framework: Swift Testing (`import Testing`)
@@ -1373,7 +1373,7 @@ Tests run in the same process as XCTest but with cleaner syntax.
   - Verify `xcodebuild -project Ice.xcodeproj -scheme Ice test`
     launches the test runner (even with 0 tests)
 
-- [ ] **0.2 Create test helpers for `MenuBarItem` construction**
+- [x] **0.2 Create test helpers for `MenuBarItem` construction**
   Create `IceTests/TestHelpers.swift` with:
   - `makeTag(namespace:title:)` -> `MenuBarItemTag` — convenience
     wrapper around the public init
@@ -1386,7 +1386,7 @@ Tests run in the same process as XCTest but with cleaner syntax.
 
 ### Phase 1: Extract ScreenGeometry (Low Risk)
 
-- [ ] **1.1 Create `ScreenGeometry.swift` file**
+- [x] **1.1 Create `ScreenGeometry.swift` file**
   Create `Ice/MenuBar/MenuBarItems/ScreenGeometry.swift` with the
   standard Ice file header. Add the `ScreenGeometry` struct with:
   - `Constants` enum containing all 6 tuning constants (moved from
@@ -1403,7 +1403,7 @@ Tests run in the same process as XCTest but with cleaner syntax.
   - `temporaryShowLeftBoundary(for:)` method with app menu + notch +
     padding logic
 
-- [ ] **1.2 Wire `ScreenGeometry` into `CacheContext`**
+- [x] **1.2 Wire `ScreenGeometry` into `CacheContext`**
   In `MenuBarItemManager.swift`:
   - Replace `CacheContext.frameOfNotch: CGRect?` with
     `geometry: ScreenGeometry`
@@ -1416,14 +1416,14 @@ Tests run in the same process as XCTest but with cleaner syntax.
   - Update `CacheContext.init` to accept `ScreenGeometry` instead of
     `frameOfNotch: CGRect?`
 
-- [ ] **1.3 Update `CacheContext.findSection` callers**
+- [x] **1.3 Update `CacheContext.findSection` callers**
   The `findSection` method internally calls `isOffScreen`, which now
   delegates to `ScreenGeometry`. Verify all call sites in
   `uncheckedCacheItems` still pass correct context. Update
   `overlapsNotchHorizontally` references in the temporary-item cache
   logic to use `geometry.notch?.occludes()`.
 
-- [ ] **1.4 Update `cacheItemsRegardless` to create `ScreenGeometry`**
+- [x] **1.4 Update `cacheItemsRegardless` to create `ScreenGeometry`**
   Replace the `frameOfNotch` local computation block with:
   ```swift
   let geometry = ScreenGeometry(screen: screen)
@@ -1432,7 +1432,7 @@ Tests run in the same process as XCTest but with cleaner syntax.
   `geometry` to `CacheContext.init` and to `uncheckedCacheItems` (or
   indirectly via context).
 
-- [ ] **1.5 Update `temporaryShowLeftBoundary` to use `ScreenGeometry`**
+- [x] **1.5 Update `temporaryShowLeftBoundary` to use `ScreenGeometry`**
   In `MenuBarItemManager.temporaryShowTargetItem(for:in:on:)`:
   - Create a `ScreenGeometry(screen: screen)` (or accept it as param)
   - Replace inline `temporaryShowLeftBoundary(for:)` call with
@@ -1440,20 +1440,20 @@ Tests run in the same process as XCTest but with cleaner syntax.
   - Remove the private `temporaryShowLeftBoundary(for:)` method from
     `MenuBarItemManager`
 
-- [ ] **1.6 Update notch occlusion logging in `uncheckedCacheItems`**
+- [x] **1.6 Update notch occlusion logging in `uncheckedCacheItems`**
   The temporary-item cache logic logs notch ranges and item bounds.
   Update these log calls to use `geometry.notch?.tolerantRange` and
   `geometry.notch?.overlapWidth(for:)` instead of the removed
   `CacheContext` methods. Keep the same log content/format.
 
-- [ ] **1.7 Verify build compiles**
+- [x] **1.7 Verify build compiles**
   Run `xcodebuild -project Ice.xcodeproj -scheme Ice -configuration
   Debug` to ensure no compilation errors.
 
-- [ ] **1.8 Run SwiftLint**
+- [x] **1.8 Run SwiftLint**
   Run `swiftlint` and fix any violations in the new/modified files.
 
-- [ ] **1.9 Write `NotchGeometry` unit tests**
+- [x] **1.9 Write `NotchGeometry` unit tests**
   Create `IceTests/ScreenGeometryTests.swift`. Test `NotchGeometry`:
   - `tolerantRange`: verify frame `(100, 0, 200, 32)` produces range
     `94...306` (6pt tolerance each side)
@@ -1473,7 +1473,7 @@ Tests run in the same process as XCTest but with cleaner syntax.
     - Wide item (> 200pt) barely clipping notch -> `false`
     - Item at exact boundary thresholds (parameterized tests)
 
-- [ ] **1.10 Write `ScreenGeometry.isOffScreen` unit tests**
+- [x] **1.10 Write `ScreenGeometry.isOffScreen` unit tests**
   Add to `ScreenGeometryTests.swift`:
   - `isOnScreen: false`, no notch -> `true`
   - `isOnScreen: true`, no notch -> `false`
@@ -1482,13 +1482,13 @@ Tests run in the same process as XCTest but with cleaner syntax.
   - `isOnScreen: false`, notch present, item occluded -> `true`
     (both conditions true)
 
-- [ ] **1.11 Verify all Phase 1 tests pass**
+- [x] **1.11 Verify all Phase 1 tests pass**
   Run `xcodebuild -project Ice.xcodeproj -scheme Ice test` and confirm
   all `ScreenGeometryTests` pass.
 
 ### Phase 2: Extract TemporaryShowCoordinator (Medium Risk)
 
-- [ ] **2.1 Create `TemporaryShowCoordinator.swift` with types**
+- [x] **2.1 Create `TemporaryShowCoordinator.swift` with types**
   Create `Ice/MenuBar/MenuBarItems/TemporaryShowCoordinator.swift`
   with standard header. Add:
   - `TemporaryItemState` enum (`.active`, `.awaitingRehide`,
@@ -1501,7 +1501,7 @@ Tests run in the same process as XCTest but with cleaner syntax.
   - `Timing` enum with all timing constants
   - `performSetup(with:)` method
 
-- [ ] **2.2 Implement coordinator state query methods**
+- [x] **2.2 Implement coordinator state query methods**
   Add to `TemporaryShowCoordinator`:
   - `records` dictionary property
   - `hasActiveRecords` computed property
@@ -1510,7 +1510,7 @@ Tests run in the same process as XCTest but with cleaner syntax.
   - `tagsAwaitingRehide` computed property
   - `syncSuppressedTags()` private method
 
-- [ ] **2.3 Implement coordinator state mutation methods**
+- [x] **2.3 Implement coordinator state mutation methods**
   Add to `TemporaryShowCoordinator`:
   - `registerShow(tag:returnDestination:originSection:)`
   - `setInterfaceWindow(_:for:)`
@@ -1519,12 +1519,12 @@ Tests run in the same process as XCTest but with cleaner syntax.
   - `removeRecord(for:)`
   - `isSuppressed(_:)`
 
-- [ ] **2.4 Implement `CacheDisposition` and `cacheDisposition(for:...)`**
+- [x] **2.4 Implement `CacheDisposition` and `cacheDisposition(for:...)`**
   Add the `CacheDisposition` enum and the `cacheDisposition` method
   that encapsulates origin-section-dependent logic. This replaces the
   ~100-line if/else block in `uncheckedCacheItems`.
 
-- [ ] **2.5 Implement rehide scheduling**
+- [x] **2.5 Implement rehide scheduling**
   Add to `TemporaryShowCoordinator`:
   - `scheduleRehide(interval:using:)` — timer-based scheduled rehide
   - `cancelRehideTimer()`
@@ -1533,7 +1533,7 @@ Tests run in the same process as XCTest but with cleaner syntax.
   - `scheduleVisibilityRefresh(using:)` — coalesced post-show cache
     refresh
 
-- [ ] **2.6 Implement rehide execution**
+- [x] **2.6 Implement rehide execution**
   Add to `TemporaryShowCoordinator`:
   - `performRehide(using:)` — rehide all tracked items
   - `performRehide(targeting:retryInterval:using:)` — rehide specific
@@ -1544,7 +1544,7 @@ Tests run in the same process as XCTest but with cleaner syntax.
     via `appState.itemManager.ensureItemInOriginSection()`, retry
     handling, and failure escalation
 
-- [ ] **2.7 Wire coordinator into `MenuBarItemManager`**
+- [x] **2.7 Wire coordinator into `MenuBarItemManager`**
   In `MenuBarItemManager`:
   - Add `let temporaryShowCoordinator = TemporaryShowCoordinator()`
   - Add `temporaryShowCoordinator.performSetup(with: appState)` in
@@ -1553,7 +1553,7 @@ Tests run in the same process as XCTest but with cleaner syntax.
     `coordinator.$suppressedTags` -> `temporarilyShownItemTags`
   - Keep `@Published temporarilyShownItemTags` for backward compat
 
-- [ ] **2.8 Migrate `temporarilyShow(item:clickingWith:)` to use coordinator**
+- [x] **2.8 Migrate `temporarilyShow(item:clickingWith:)` to use coordinator**
   Update the method to:
   - Call `coordinator.registerShow()` instead of creating/appending
     `TemporarilyShownItemContext`
@@ -1563,7 +1563,7 @@ Tests run in the same process as XCTest but with cleaner syntax.
     `activeTemporarilyShownTags.insert()` — coordinator handles this
   - Call `coordinator.scheduleRehide()` instead of `runRehideTimer()`
 
-- [ ] **2.9 Migrate `uncheckedCacheItems` temporary-item logic**
+- [x] **2.9 Migrate `uncheckedCacheItems` temporary-item logic**
   Replace the ~100-line temporary item handling block with:
   - Look up record via `coordinator.record(for: item.tag)`
   - Compute `isActivelyVisible`, `isConfirmedNotVisible`,
@@ -1575,7 +1575,7 @@ Tests run in the same process as XCTest but with cleaner syntax.
     `activeTemporarilyShownTags`
   - Call `coordinator.scheduleImmediateRehideIfNeeded()` after loop
 
-- [ ] **2.10 Migrate `rehideTemporarilyShownItems` to delegate**
+- [x] **2.10 Migrate `rehideTemporarilyShownItems` to delegate**
   Replace both overloads:
   - `rehideTemporarilyShownItems()` ->
     `coordinator.performRehide(using: appState)`
@@ -1584,16 +1584,16 @@ Tests run in the same process as XCTest but with cleaner syntax.
   - Remove `isRehidingTemporarilyShownItems`, `rehideInFlightTags`,
     `activeTemporarilyShownTags`, `immediateRehideTags` properties
 
-- [ ] **2.11 Migrate `removeTemporarilyShownItemFromCache`**
+- [x] **2.11 Migrate `removeTemporarilyShownItemFromCache`**
   Replace with thin wrapper: `coordinator.removeRecord(for: tag)`.
 
-- [ ] **2.12 Migrate `cacheItemsIfNeeded` bypass check**
+- [x] **2.12 Migrate `cacheItemsIfNeeded` bypass check**
   Replace `!temporarilyShownItemContexts.isEmpty ||
   !immediateRehideTags.isEmpty` with
   `coordinator.hasActiveRecords ||
   !coordinator.tagsAwaitingRehide.isEmpty`.
 
-- [ ] **2.13 Remove old state properties and types**
+- [x] **2.13 Remove old state properties and types**
   Delete from `MenuBarItemManager`:
   - `temporarilyShownItemContexts` property + `didSet`
   - `rehideInFlightTags` property + `didSet`
@@ -1610,14 +1610,14 @@ Tests run in the same process as XCTest but with cleaner syntax.
   - `temporaryOriginSection(for:)` method (origin stored in record)
   - `TemporarilyShownItemContext` class
 
-- [ ] **2.14 Verify build compiles**
+- [x] **2.14 Verify build compiles**
   Run `xcodebuild -project Ice.xcodeproj -scheme Ice -configuration
   Debug`.
 
-- [ ] **2.15 Run SwiftLint**
+- [x] **2.15 Run SwiftLint**
   Run `swiftlint` and fix any violations.
 
-- [ ] **2.16 Write coordinator state transition unit tests**
+- [x] **2.16 Write coordinator state transition unit tests**
   Create `IceTests/TemporaryShowCoordinatorTests.swift`. Test:
   - `registerShow` creates record in `.active` state
   - `registerShow` for existing tag resets state to `.active`
@@ -1630,7 +1630,7 @@ Tests run in the same process as XCTest but with cleaner syntax.
   - `removeRecord` for non-existent tag is no-op
   - Multiple items tracked simultaneously with independent states
 
-- [ ] **2.17 Write coordinator suppressed tags unit tests**
+- [x] **2.17 Write coordinator suppressed tags unit tests**
   Add to `TemporaryShowCoordinatorTests.swift`:
   - `.active` items appear in `suppressedTags`
   - `.awaitingRehide` items appear in `suppressedTags`
@@ -1641,7 +1641,7 @@ Tests run in the same process as XCTest but with cleaner syntax.
   - `registerShow` updates `suppressedTags` immediately
   - Empty records -> empty `suppressedTags`
 
-- [ ] **2.18 Write coordinator cache disposition unit tests**
+- [x] **2.18 Write coordinator cache disposition unit tests**
   Add to `TemporaryShowCoordinatorTests.swift`:
   - **Hidden-origin item, actively visible** -> `.keepInTemporaryPosition`
   - **Hidden-origin item, not visible** -> `.suppress` (and state
@@ -1659,7 +1659,7 @@ Tests run in the same process as XCTest but with cleaner syntax.
   - Verify state transitions are applied as side effects of
     `cacheDisposition` calls (not just return values)
 
-- [ ] **2.19 Write coordinator query method unit tests**
+- [x] **2.19 Write coordinator query method unit tests**
   Add to `TemporaryShowCoordinatorTests.swift`:
   - `hasActiveRecords` is `false` when empty, `true` when populated
   - `record(for:)` returns correct record or `nil`
@@ -1667,13 +1667,13 @@ Tests run in the same process as XCTest but with cleaner syntax.
   - `tagsAwaitingRehide` returns only `.awaitingRehide` tags
   - `isSuppressed(_:)` matches `suppressedTags` membership
 
-- [ ] **2.20 Verify all Phase 2 tests pass**
+- [x] **2.20 Verify all Phase 2 tests pass**
   Run `xcodebuild -project Ice.xcodeproj -scheme Ice test` and confirm
   all `TemporaryShowCoordinatorTests` pass alongside Phase 1 tests.
 
 ### Phase 3: Refine ItemCache API (Low Risk)
 
-- [ ] **3.1 Add intent-based methods to `ItemCache`**
+- [x] **3.1 Add intent-based methods to `ItemCache`**
   Add to `ItemCache`:
   - `iceBarItems(for:)` — returns off-screen + hidden for `.hidden`,
     section items for others
@@ -1683,7 +1683,7 @@ Tests run in the same process as XCTest but with cleaner syntax.
   - Document each with the off-screen-in-hidden-section design
     rationale
 
-- [ ] **3.2 Update IceBar consumers**
+- [x] **3.2 Update IceBar consumers**
   In `IceBar.swift`:
   - `IceBarContentView.items`: replace
     `itemManager.itemCache.hiddenItemsIncludingOffScreen()` with
@@ -1691,26 +1691,26 @@ Tests run in the same process as XCTest but with cleaner syntax.
   - `IceBarContentView.hasCachedItems`: already uses
     `hasDisplayableItems` — verify no change needed
 
-- [ ] **3.3 Update LayoutBarContainer consumer**
+- [x] **3.3 Update LayoutBarContainer consumer**
   In `LayoutBarContainer.swift`:
   - Replace `cache.visibleItemsIncludingOffScreen()` with
     `cache.layoutItems(for: .visible)`
 
-- [ ] **3.4 Update MenuBarSearchPanel consumers**
+- [x] **3.4 Update MenuBarSearchPanel consumers**
   In `MenuBarSearchPanel.swift`:
   - Replace `itemManager.itemCache.visibleItemsIncludingOffScreen()`
     with `itemManager.itemCache.layoutItems(for: .visible)`
   - Replace `itemManager.itemCache.allItemsIncludingOffScreen` with
     `itemManager.itemCache.allItems`
 
-- [ ] **3.5 Update MenuBarItemImageCache consumers**
+- [x] **3.5 Update MenuBarItemImageCache consumers**
   In `MenuBarItemImageCache.swift`:
   - Replace `itemCache.hiddenItemsIncludingOffScreen()` with
     `itemCache.iceBarItems(for: .hidden)` in `cachedItemsForCapture`
   - Replace `itemCache?.hiddenItemsIncludingOffScreen()` with
     `itemCache?.iceBarItems(for: .hidden)` in `cacheFailed`
 
-- [ ] **3.6 Remove old `ItemCache` methods**
+- [x] **3.6 Remove old `ItemCache` methods**
   Remove from `ItemCache`:
   - `hiddenItemsIncludingOffScreen()`
   - `visibleItemsIncludingOffScreen()`
@@ -1719,24 +1719,24 @@ Tests run in the same process as XCTest but with cleaner syntax.
   - `managedItems` computed property (replace call sites with
     `allItems` or explicit section iteration)
 
-- [ ] **3.7 Update internal `ItemCache` usage in `MenuBarItemManager`**
+- [x] **3.7 Update internal `ItemCache` usage in `MenuBarItemManager`**
   Search for any remaining references to the removed methods within
   `MenuBarItemManager` itself (e.g., in `temporaryOriginSection`,
   which should now be gone, or in `cacheItemsIfNeeded`).
 
-- [ ] **3.8 Add documentation to `offScreenStorage`**
+- [x] **3.8 Add documentation to `offScreenStorage`**
   Add the doc comment explaining that off-screen items are visible-
   section items surfaced in hidden-section UI because users look in
   IceBar for items they can't see.
 
-- [ ] **3.9 Verify build compiles**
+- [x] **3.9 Verify build compiles**
   Run `xcodebuild -project Ice.xcodeproj -scheme Ice -configuration
   Debug`.
 
-- [ ] **3.10 Run SwiftLint**
+- [x] **3.10 Run SwiftLint**
   Run `swiftlint` and fix any violations.
 
-- [ ] **3.11 Write `ItemCache` intent-based method unit tests**
+- [x] **3.11 Write `ItemCache` intent-based method unit tests**
   Create `IceTests/ItemCacheTests.swift`. Use `makeItem()` from test
   helpers to populate caches. Test:
   - `iceBarItems(for: .hidden)` returns offScreen + hidden items
@@ -1759,32 +1759,32 @@ Tests run in the same process as XCTest but with cleaner syntax.
   - Item ordering: offScreen items come before section items in
     merged results
 
-- [ ] **3.12 Verify all Phase 3 tests pass**
+- [x] **3.12 Verify all Phase 3 tests pass**
   Run `xcodebuild -project Ice.xcodeproj -scheme Ice test` and confirm
   all `ItemCacheTests` pass alongside earlier tests.
 
 ### Phase 4: Cleanup & Documentation
 
-- [ ] **4.1 Remove dead code**
+- [x] **4.1 Remove dead code**
   Search for any orphaned methods, unused imports, or unreachable
   code paths introduced during migration. Check for commented-out
   code left during the refactor.
 
-- [ ] **4.2 Verify logging**
+- [x] **4.2 Verify logging**
   Ensure all `logger.debug` / `logger.warning` / `logger.error` calls
   in the coordinator and geometry still compile and produce the same
   structured output (item tags, bounds, notch ranges). Check that
   log categories are set correctly.
 
-- [ ] **4.3 Run SwiftLint strict mode**
+- [x] **4.3 Run SwiftLint strict mode**
   Run `swiftlint --strict` to match CI requirements. Fix all
   violations.
 
-- [ ] **4.4 Run full Release build**
+- [x] **4.4 Run full Release build**
   Run `xcodebuild -project Ice.xcodeproj -scheme Ice -configuration
   Release` to catch warnings that only appear in Release.
 
-- [ ] **4.5 Update AGENTS.md**
+- [x] **4.5 Update AGENTS.md**
   Update the discoveries section in `AGENTS.md` with:
   - Note about `ScreenGeometry` being the single source of truth for
     notch/off-screen detection
@@ -1792,13 +1792,13 @@ Tests run in the same process as XCTest but with cleaner syntax.
     machine
   - Update any stale references to old types/methods
 
-- [ ] **4.6 Run full test suite**
+- [x] **4.6 Run full test suite**
   Run `xcodebuild -project Ice.xcodeproj -scheme Ice test` and confirm
   all unit tests pass: `ScreenGeometryTests`,
   `TemporaryShowCoordinatorTests`, `ItemCacheTests`. Verify no test
   regressions from cleanup changes.
 
-- [ ] **4.7 Manual testing matrix**
+- [ ] **4.7 Manual testing matrix** *(requires running app on real hardware)*
   Test the following scenarios:
   - Non-notched display: items hidden by Ice appear in IceBar
   - Non-notched display: overflow items (many apps open) appear in

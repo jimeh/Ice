@@ -141,7 +141,7 @@ final class IceBarPanel: NSPanel {
 
                 guard
                     lowerBound <= upperBound,
-                    let controlItem = appState.itemManager.itemCache.managedItems.first(matching: .visibleControlItem),
+                    let controlItem = appState.itemManager.itemCache.allItems.first(matching: .visibleControlItem),
                     // Bridging API is more reliable than controlItem.frame in some
                     // cases (like if the item is offscreen).
                     let itemBounds = Bridging.getWindowBounds(for: controlItem.windowID)
@@ -271,12 +271,7 @@ private struct IceBarContentView: View {
     let section: MenuBarSection.Name
 
     private var items: [MenuBarItem] {
-        let result: [MenuBarItem]
-        if section == .hidden {
-            result = itemManager.itemCache.hiddenItemsIncludingOffScreen()
-        } else {
-            result = itemManager.itemCache.managedItems(for: section)
-        }
+        let result = itemManager.itemCache.iceBarItems(for: section)
 
         // Exclude items that are currently temporarily shown in the menu bar.
         let tempShownTags = itemManager.temporarilyShownItemTags

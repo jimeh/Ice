@@ -85,11 +85,9 @@ final class LayoutBarContainer: NSView {
                     guard let self else {
                         return
                     }
-                    if section == .visible {
-                        setArrangedViews(items: cache.visibleItemsIncludingOffScreen())
-                    } else {
-                        setArrangedViews(items: cache.managedItems(for: section))
-                    }
+                    setArrangedViews(
+                        items: cache.layoutItems(for: section)
+                    )
                 }
                 .store(in: &c)
 

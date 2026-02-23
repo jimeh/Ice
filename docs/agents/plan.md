@@ -1816,3 +1816,433 @@ If doing this in real code now, this is the order with the best risk/reward:
 This sequence keeps the app functional at each step and minimizes the chance of
 breaking the most fragile runtime behavior (move/click/temp rehide) while the
 architecture is still in flux.
+
+## Detailed TODO Checklist (Execution Backlog)
+
+This section converts the phased refactor into an implementation checklist.
+It is intentionally detailed and ordered for execution, but does not require a
+single flag-day rewrite.
+
+Status convention:
+
+- `[ ]` not started
+- `[~]` in progress
+- `[x]` done
+
+### Cross-Phase Rules (Apply Throughout)
+
+- [ ] Do not change user-facing semantics unless a task explicitly calls for it
+- [ ] Keep `MenuBarItemManager` public API behavior stable until compatibility
+  shims are in place
+- [ ] Preserve branch-critical behaviors listed in "Non-Negotiable Behavioral
+  Requirements"
+- [ ] Keep logging quality high while moving code (avoid removing useful logs
+  before replacement logs exist)
+- [ ] Run `swiftlint --strict` after each phase-level mergeable milestone
+- [ ] Run targeted manual tests for changed behavior before moving to next phase
+- [ ] Update `AGENTS.md` discoveries if refactor uncovers new non-obvious
+  constraints/gotchas
+
+### Phase 0 TODO: Characterization and Safety Rails
+
+Goal: lock in current behavior and create safe test seams before structural
+changes.
+
+- [ ] Create a refactor tracking checklist/issues list (phase-by-phase)
+- [ ] Copy/refine manual test matrix from `docs/agents/research.md` into a
+  working QA checklist for refactor validation
+- [ ] Identify branch-critical behaviors to log/assert during migration:
+  - off-screen classification reason
+  - temp suppression reason
+  - rehide scheduling reason
+  - rehide success/failure + correction reason
+- [ ] Add/standardize debug log categories or message prefixes for:
+  - snapshot refresh
+  - classification
+  - temporary exposure reducer/coordinator
+  - rehide worker
+  - projector
+- [ ] Add a unit test target for pure logic (if none exists and project setup
+  allows)
+- [ ] Add test support fixtures/helpers for synthetic menu bar bounds and notch
+  geometry
+- [ ] Add baseline unit tests for extracted-soon logic candidates (even if
+  implemented inline temporarily):
+  - notch overlap threshold behavior
+  - section classification from bounds
+  - off-screen-aware ordering/projection expectations
+- [ ] Add a short "refactor validation protocol" note in `docs/agents/plan.md`
+  or a sibling doc (how to run manual matrix + what to compare)
+- [ ] Confirm baseline branch passes:
+  - `swiftlint --strict`
+  - debug build
+  - release build (if practical before starting)
+
+Exit criteria:
+
+- [ ] Manual matrix is documented and runnable
+- [ ] At least minimal unit-test scaffolding exists for pure logic
+- [ ] Baseline lint/build status recorded
+
+### Phase 1 TODO: Extract Pure Classification Types (No Behavior Change)
+
+Goal: isolate section/off-screen classification from `MenuBarItemManager`
+without changing behavior.
+
+- [ ] Create `Snapshot` folder/module files for classification types:
+  - `NotchOcclusionHeuristics`
+  - `MenuBarSectionClassifier`
+  - `OffScreenVisibilityClassifier`
+  - `MenuBarItemClassifier`
+- [ ] Port current notch overlap math into `OffScreenVisibilityClassifier`
+  exactly (same thresholds and tolerance)
+- [ ] Preserve the branch's current notch heuristics defaults (`6`, `8`, `0.55`)
+- [ ] Model off-screen reasons (`systemReportedNotOnScreen`, `notchOccluded`)
+  even if legacy cache still stores off-screen separately
+- [ ] Replace `CacheContext` inline methods with classifier calls:
+  - section finding
+  - off-screen determination
+  - notch overlap helper checks used for logs/diagnostics
+- [ ] Keep existing `ItemCache` storage and APIs unchanged in this phase
+- [ ] Add unit tests for classifiers:
+  - visible/hidden/alwaysHidden boundaries
+  - missing `alwaysHidden` control item cases
+  - notch overlap below/at/above thresholds
+  - center-under-notch requirement
+  - `isOnScreen == false` always off-screen
+- [ ] Add regression tests covering "near notch but should remain on-screen"
+  false-positive scenarios
+- [ ] Validate no behavior drift via manual checks:
+  - off-screen item surfaces in IceBar
+  - visible item near notch not duplicated
+
+Exit criteria:
+
+- [ ] `MenuBarItemManager` no longer owns raw notch geometry math/classification
+- [ ] Classifier tests pass and match existing behavior
+- [ ] Manual behavior unchanged
+
+### Phase 2 TODO: Introduce `ObservedMenuBarSnapshot` in Parallel (Shadow Mode)
+
+Goal: build a normalized truth model while legacy `ItemCache` remains the live
+source for consumers.
+
+- [ ] Add snapshot model types:
+  - `ObservedMenuBarSnapshot`
+  - `MenuBarScreenContext`
+  - `MenuBarControlItems`
+  - `ObservedMenuBarItem`
+  - `MenuBarItemVisibility`
+  - `OffScreenReason`
+  - `SnapshotDiagnostics` (+ support types)
+- [ ] Implement `MenuBarSnapshotBuilder` to:
+  - fetch raw items
+  - extract control items
+  - collect screen context (active display, notch frame, app menu frame)
+  - classify items using Phase 1 classifiers
+  - capture fingerprint/window ID ordering
+  - collect diagnostics for dropped/unclassifiable items
+- [ ] Decide and document snapshot ordering guarantees (global and per-section)
+- [ ] Publish `observedSnapshot` from `MenuBarItemManager` in parallel with
+  existing `itemCache`
+- [ ] Add debug-only parity comparator utility:
+  - compare legacy visible ordering vs snapshot-derived visible/on-screen + off
+    screen splits
+  - compare hidden and alwaysHidden membership
+  - compare displayability semantics
+- [ ] Log parity mismatches with enough detail to debug (tags, sections,
+  off-screen reasons, ordering deltas)
+- [ ] Keep parity comparator non-fatal initially
+- [ ] Add characterization tests for snapshot builder using synthetic fixtures
+  (if builder can be fed fixture inputs)
+- [ ] Validate shadow snapshot on manual scenarios:
+  - notch overflow
+  - app-menu overflow
+  - overflow-only hidden rendering scenario
+
+Exit criteria:
+
+- [ ] Snapshot builds in parallel without changing UI behavior
+- [ ] Parity comparator shows no unexpected mismatches in core scenarios
+- [ ] Snapshot models are stable enough for projector work
+
+### Phase 3 TODO: Add `MenuBarPresentationProjector` + Legacy Adapter
+
+Goal: centralize surface-specific behavior while preserving existing consumers.
+
+- [ ] Add `MenuBarPresentationSurface` enum
+- [ ] Add `MenuBarPresentationProjector`
+- [ ] Implement explicit surface policies for:
+  - IceBar (visible / hidden / alwaysHidden)
+  - LayoutBar (visible / hidden / alwaysHidden)
+  - Search (visible / hidden / alwaysHidden)
+  - ImageCapture (visible / hidden / alwaysHidden)
+- [ ] Encode visible off-screen inclusion rules explicitly (prepend behavior
+  where applicable)
+- [ ] Encode temporary suppression hook points (even if source still comes from
+  legacy `temporarilyShownItemTags` initially)
+- [ ] Add projector unit tests:
+  - hidden IceBar prepends visible off-screen items
+  - visible LayoutBar includes visible off-screen items
+  - search visible includes visible off-screen items
+  - hidden/alwaysHidden sections exclude visible off-screen unless intended
+  - stable ordering expectations
+- [ ] Add `LegacyItemCacheAdapter` backed by snapshot + projector
+- [ ] Rewire `MenuBarItemManager.itemCache` publication to use adapter output
+  while preserving current `ItemCache` API shape for callers
+- [ ] Verify parity between legacy helper outputs and adapter/projector outputs
+  via debug comparator
+- [ ] Validate consumer behavior manually (no caller changes yet):
+  - IceBar hidden section
+  - Layout settings visible section
+  - Search listing and selection
+  - settings loading state
+
+Exit criteria:
+
+- [ ] Surface behavior is defined centrally in projector
+- [ ] Existing consumers still work through compatibility adapter
+- [ ] No user-visible regression in off-screen handling
+
+### Phase 4 TODO: Extract `MenuBarItemActionPerformer`
+
+Goal: move low-level move/click/event side effects out of `MenuBarItemManager`
+with no behavior change.
+
+- [ ] Create `Actions/MenuBarItemActionPerformer.swift`
+- [ ] Move event helper methods into performer:
+  - event source creation/cache
+  - barrier/scromble posting
+  - event sleep helpers (if tied to action execution)
+  - click event synthesis helpers
+- [ ] Move move/click implementations into performer while preserving retry
+  behavior and logging semantics
+- [ ] Move move timeout cache / adaptation state into performer
+- [ ] Move `lastMoveOperationTimestamp` ownership into performer
+- [ ] Expose performer status hooks:
+  - `lastMoveOccurred(within:)`
+  - `lastMoveOperationTimestamp` (read-only)
+- [ ] Update `MenuBarItemManager` public methods to delegate to performer
+- [ ] Preserve `@MainActor`/threading assumptions and event semaphore behavior
+- [ ] Add performer-focused tests where feasible (pure pieces only)
+- [ ] Run manual interaction tests:
+  - click left/right from IceBar
+  - layout drag/move behavior
+  - temporary show click path
+  - non-movable item error path (if easy to reproduce)
+
+Exit criteria:
+
+- [ ] `MenuBarItemManager` no longer contains low-level event pipeline details
+- [ ] Move/click behavior unchanged in manual validation
+- [ ] Refresh/image-cache recent-move checks work via performer hooks
+
+### Phase 5 TODO: Introduce `TemporaryExposureCoordinator` (Adapter Mode)
+
+Goal: replace temp-show set bookkeeping with an explicit coordinator/reducer
+while preserving current semantics and public API.
+
+- [ ] Create `TemporaryExposure` folder and base types:
+  - `TemporaryExposureSession`
+  - `TemporaryExposureCoordinatorState`
+  - `RehideWorkerState`
+  - enums for `SessionPhase`, `ObservedTemporaryVisibility`,
+    `InterfacePresentationState`, `RehideState`, `RehidePriority`,
+    `RehideBlocker`
+- [ ] Define `TemporaryExposureEvent` and `TemporaryExposureEffect`
+- [ ] Implement `TemporaryExposureReducer` skeleton with no-op/limited effects
+  to establish event loop pattern
+- [ ] Implement `TemporaryExposureCoordinator.send(_:)` store loop:
+  - reducer
+  - state replace
+  - publish derived compatibility state
+  - effect execution callback path
+- [ ] Implement derived compatibility publication for
+  `temporarilyShownItemTags` from session state (do not store as source of truth)
+- [ ] Introduce `TemporaryExposureSuppressionPolicy` and derive suppression sets
+  (initially only for compatibility publishing)
+- [ ] Mirror existing temp context data into session model:
+  - tag
+  - origin section
+  - return destination (legacy)
+  - shown interface window
+  - attempts/retry info
+- [ ] Keep existing timer/rehide imperative path temporarily if needed, but route
+  state transitions through coordinator events first
+- [ ] Add reducer unit tests for core branch semantics:
+  - hidden-origin off-screen -> immediate rehide queued + suppressed
+  - visible-origin no longer visible -> projectable again
+  - in-flight rehide stays suppressed
+  - explicit remove cancels future rehide
+  - duplicate show requests coalesce or replace cleanly
+- [ ] Add debug assertions for state invariants (from plan)
+
+Exit criteria:
+
+- [ ] Temp session state is explicit and reducer-driven
+- [ ] `temporarilyShownItemTags` is derived compatibility state
+- [ ] Core reducer tests cover branch-critical transitions
+
+### Phase 6 TODO: Migrate Temporary Show / Rehide to Planner + Scheduler
+
+Goal: complete temp-show subsystem refactor with explicit planning, scheduling,
+worker execution, and return verification.
+
+- [ ] Implement `TemporaryShowPlanner`:
+  - boundary calculator (app menu frame + notch + fallback)
+  - anchor selector (sorted candidates + projected fit)
+  - plan output type (`TemporaryShowPlan`)
+- [ ] Replace `temporaryShowLeftBoundary` / `temporaryShowTargetItem` usage with
+  planner
+- [ ] Define `ReturnPlacementPlan` and related types:
+  - primary/secondary anchors
+  - section fallback anchor
+  - origin neighborhood metadata
+- [ ] Capture `ReturnPlacementPlan` at show time (instead of only a single
+  legacy `returnDestination`)
+- [ ] Implement `ReturnPlacementVerifier` and explicit
+  `ReturnVerificationResult`
+- [ ] Implement `TemporaryExposureScheduler`:
+  - coalesced timer scheduling
+  - retry scheduling
+  - serialized rehide worker scheduling
+  - cancellation-safe cleanup
+- [ ] Replace `rehideTimer`, immediate retry task, and ad hoc in-flight guards
+  with coordinator + scheduler + worker state
+- [ ] Route forced post-show visibility refresh through reducer effect
+  (`requestForcedSnapshotRefresh`)
+- [ ] Preserve existing default timing values initially:
+  - temp show interval
+  - retry delays
+  - post-show forced refresh delay
+- [ ] Add worker/coordinator integration tests where feasible (or heavy
+  reducer-level tests + manual validation)
+- [ ] Run focused manual regression matrix for temp-show edge cases:
+  - hidden-origin pushed off-screen
+  - visible-origin transitions off-screen
+  - duplicate suppression during rehide
+  - multiple rapid temp-show operations
+  - stale anchors requiring section correction
+
+Exit criteria:
+
+- [ ] Temp-show/rehide scheduling and transitions no longer rely on legacy set
+  bookkeeping
+- [ ] Planner and verifier own placement logic
+- [ ] Branch-critical temp-show regressions remain fixed
+
+### Phase 7 TODO: Migrate Consumers to Projector/Presentation APIs
+
+Goal: stop using legacy `itemCache` helper semantics directly in UI/capture
+consumers.
+
+- [ ] Decide whether to publish `MenuBarPresentationState` aggregate in manager
+  (recommended) or have consumers call projector directly
+- [ ] Implement `MenuBarPresentationState` derivation (if chosen):
+  - `hasDisplayableItems`
+  - surface lists by section
+  - search index by tag
+- [ ] Migrate IceBar to presentation API:
+  - hidden section item source
+  - visible/alwaysHidden sources
+  - temporary suppression behavior via projector/overlay
+  - loading state gating via presentation state
+- [ ] Migrate LayoutBar to presentation API:
+  - visible section includes visible off-screen items
+  - other sections remain direct/projected as intended
+- [ ] Migrate Search to presentation API:
+  - `hasItems`
+  - section listings
+  - tag lookup (`searchIndexByTag` or projector aggregate)
+- [ ] Migrate settings pane gating (`hasDisplayableItems`) to presentation API
+- [ ] Migrate image capture target selection to projector (if not already moved
+  in Phase 8)
+- [ ] Add/update tests for presentation-state derivation consistency across
+  surfaces
+- [ ] Remove direct UI reliance on legacy off-screen helper methods where
+  migrated
+- [ ] Run manual consistency checks across IceBar/Search/Layout/settings on same
+  snapshot scenarios
+
+Exit criteria:
+
+- [ ] Consumer behavior comes from projector/presentation state
+- [ ] Legacy `itemCache` helper semantics are no longer primary for UI
+- [ ] Off-screen and suppression behavior remains consistent across surfaces
+
+### Phase 8 TODO: Image Coverage API + Capture Cleanup
+
+Goal: make partial-capture semantics explicit and align capture target selection
+with projector behavior.
+
+- [ ] Add `CaptureCoverage` model and per-section coverage tracking/publication
+- [ ] Keep `cacheFailed(for:)` compatibility adapter during transition
+- [ ] Update `MenuBarItemImageCache` to compute coverage from:
+  - expected projected items per surface/section
+  - successfully captured image tags
+- [ ] Move capture target selection to projector for all sections
+- [ ] Ensure hidden-section capture explicitly follows hidden IceBar projection
+  semantics (including visible off-screen items)
+- [ ] Preserve composite -> individual capture fallback behavior
+- [ ] Preserve "recent move => individual capture" behavior via performer hook
+- [ ] Update consumers to use coverage semantics (when ready):
+  - IceBar failure/placeholder decisions
+  - LayoutBar failure/placeholder decisions
+  - settings loading/failure messaging if applicable
+- [ ] Add capture coverage tests:
+  - none expected
+  - complete
+  - partial
+  - failed all
+- [ ] Run manual tests for partial capture + placeholder actionability
+
+Exit criteria:
+
+- [ ] Capture target selection is projector-driven
+- [ ] Partial vs full failure semantics are explicit in API
+- [ ] Placeholders still keep items visible/actionable
+
+### Phase 9 TODO: Final Cleanup and Simplification
+
+Goal: remove compatibility shims and lock in the final architecture.
+
+- [ ] Audit all call sites still reading legacy `itemCache` helper semantics
+- [ ] Remove legacy `ItemCache` helper APIs that duplicate projector semantics:
+  - `visibleItemsIncludingOffScreen()`
+  - `hiddenItemsIncludingOffScreen()`
+  - `allItemsIncludingOffScreen`
+  - `hasDisplayableItems`
+  - any other transitional adapters no longer needed
+- [ ] Decide final fate of `itemCache`:
+  - retain as compatibility wrapper
+  - or replace with clearly named presentation/snapshot state
+- [ ] Remove legacy temporary-show storage/set fields from `MenuBarItemManager`
+- [ ] Remove shadow-mode parity comparator and debug scaffolding no longer needed
+- [ ] Tighten access control and prune dead code/types
+- [ ] Consolidate logging names/messages after refactor stabilization
+- [ ] Update `docs/agents/ARCHITECTURE.md` with:
+  - snapshot/projector model
+  - temp coordinator + reducer architecture
+  - migration-era gotchas that remain relevant
+- [ ] Update `AGENTS.md` discoveries for any new non-obvious constraints found
+- [ ] Final validation pass:
+  - `swiftlint --strict`
+  - debug build
+  - release build
+  - full manual matrix
+
+Exit criteria:
+
+- [ ] Compatibility shims removed or intentionally retained with documentation
+- [ ] `MenuBarItemManager` is primarily orchestration
+- [ ] Architecture docs reflect final design
+- [ ] Refactor acceptance criteria ("What Done Looks Like") all satisfied
+
+### Optional Stretch TODOs (Post-Refactor, Not Required for Completion)
+
+- [ ] Add debug UI/overlay for classifying off-screen reasons per item
+- [ ] Add telemetry/debug counters for temp-show state transitions (debug builds)
+- [ ] Explore stronger return ordering restoration (not just section correction)
+- [ ] Explore per-display notch heuristic tuning or adaptive calibration
+- [ ] Add snapshot fixture corpus from real-world configurations (notched,
+  non-notched, app-menu overflow-heavy)

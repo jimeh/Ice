@@ -87,7 +87,7 @@ final class MenuBarItemImageCache: ObservableObject {
                 // Update when the average menu bar color or cached items change.
                 Publishers.Merge(
                     appState.menuBarManager.$averageColorInfo.removeDuplicates().replace(with: ()),
-                    appState.itemManager.$itemCache.removeDuplicates().replace(with: ())
+                    appState.itemManager.$presentationState.removeDuplicates().replace(with: ())
                 )
             )
             .throttle(for: 0.5, scheduler: DispatchQueue.main, latest: false)
@@ -219,12 +219,9 @@ final class MenuBarItemImageCache: ObservableObject {
     /// Returns cached menu bar items to capture for the given section.
     private func cachedItemsForCapture(
         in section: MenuBarSection.Name,
-        from itemCache: MenuBarItemManager.ItemCache
+        from presentationState: MenuBarPresentationState
     ) -> [MenuBarItem] {
-        if section == .hidden {
-            return itemCache.hiddenItemsIncludingOffScreen()
-        }
-        return itemCache.managedItems(for: section)
+        presentationState.items(for: .imageCapture, section: section)
     }
 
     /// Captures the given menu bar items and returns a dictionary containing the
@@ -254,7 +251,7 @@ final class MenuBarItemImageCache: ObservableObject {
         }
 
         guard
-            let displayID = await appState.itemManager.itemCache.displayID,
+            let displayID = await appState.itemManager.presentationState.displayID,
             let screen = NSScreen.screens.first(where: { $0.displayID == displayID })
         else {
             return
@@ -264,8 +261,8 @@ final class MenuBarItemImageCache: ObservableObject {
         var newImages = [MenuBarItemTag: CapturedImage]()
 
         for section in sections {
-            let itemCache = await appState.itemManager.itemCache
-            let items = cachedItemsForCapture(in: section, from: itemCache)
+            let presentationState = await appState.itemManager.presentationState
+            let items = cachedItemsForCapture(in: section, from: presentationState)
 
             guard !items.isEmpty else {
                 continue
@@ -354,13 +351,8 @@ final class MenuBarItemImageCache: ObservableObject {
         guard ScreenCapture.cachedCheckPermissions() else {
             return true
         }
-        let itemCache = appState?.itemManager.itemCache
-        let items: [MenuBarItem]
-        if section == .hidden {
-            items = itemCache?.hiddenItemsIncludingOffScreen() ?? []
-        } else {
-            items = itemCache?.managedItems(for: section) ?? []
-        }
+        let presentationState = appState?.itemManager.presentationState
+        let items = presentationState?.items(for: .imageCapture, section: section) ?? []
         guard !items.isEmpty else {
             return false
         }

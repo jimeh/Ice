@@ -2108,34 +2108,34 @@ Exit criteria:
 Goal: complete temp-show subsystem refactor with explicit planning, scheduling,
 worker execution, and return verification.
 
-- [ ] Implement `TemporaryShowPlanner`:
+- [x] Implement `TemporaryShowPlanner`:
   - boundary calculator (app menu frame + notch + fallback)
   - anchor selector (sorted candidates + projected fit)
   - plan output type (`TemporaryShowPlan`)
-- [ ] Replace `temporaryShowLeftBoundary` / `temporaryShowTargetItem` usage with
+- [x] Replace `temporaryShowLeftBoundary` / `temporaryShowTargetItem` usage with
   planner
-- [ ] Define `ReturnPlacementPlan` and related types:
+- [x] Define `ReturnPlacementPlan` and related types:
   - primary/secondary anchors
   - section fallback anchor
   - origin neighborhood metadata
-- [ ] Capture `ReturnPlacementPlan` at show time (instead of only a single
+- [x] Capture `ReturnPlacementPlan` at show time (instead of only a single
   legacy `returnDestination`)
-- [ ] Implement `ReturnPlacementVerifier` and explicit
+- [x] Implement `ReturnPlacementVerifier` and explicit
   `ReturnVerificationResult`
-- [ ] Implement `TemporaryExposureScheduler`:
+- [x] Implement `TemporaryExposureScheduler`:
   - coalesced timer scheduling
   - retry scheduling
   - serialized rehide worker scheduling
   - cancellation-safe cleanup
-- [ ] Replace `rehideTimer`, immediate retry task, and ad hoc in-flight guards
+- [x] Replace `rehideTimer`, immediate retry task, and ad hoc in-flight guards
   with coordinator + scheduler + worker state
-- [ ] Route forced post-show visibility refresh through reducer effect
+- [x] Route forced post-show visibility refresh through reducer effect
   (`requestForcedSnapshotRefresh`)
-- [ ] Preserve existing default timing values initially:
+- [x] Preserve existing default timing values initially:
   - temp show interval
   - retry delays
   - post-show forced refresh delay
-- [ ] Add worker/coordinator integration tests where feasible (or heavy
+- [x] Add worker/coordinator integration tests where feasible (or heavy
   reducer-level tests + manual validation)
 - [ ] Run focused manual regression matrix for temp-show edge cases:
   - hidden-origin pushed off-screen
@@ -2146,9 +2146,9 @@ worker execution, and return verification.
 
 Exit criteria:
 
-- [ ] Temp-show/rehide scheduling and transitions no longer rely on legacy set
+- [x] Temp-show/rehide scheduling and transitions no longer rely on legacy set
   bookkeeping
-- [ ] Planner and verifier own placement logic
+- [x] Planner and verifier own placement logic
 - [ ] Branch-critical temp-show regressions remain fixed
 
 ### Phase 7 TODO: Migrate Consumers to Projector/Presentation APIs
@@ -2156,38 +2156,38 @@ Exit criteria:
 Goal: stop using legacy `itemCache` helper semantics directly in UI/capture
 consumers.
 
-- [ ] Decide whether to publish `MenuBarPresentationState` aggregate in manager
+- [x] Decide whether to publish `MenuBarPresentationState` aggregate in manager
   (recommended) or have consumers call projector directly
-- [ ] Implement `MenuBarPresentationState` derivation (if chosen):
+- [x] Implement `MenuBarPresentationState` derivation (if chosen):
   - `hasDisplayableItems`
   - surface lists by section
   - search index by tag
-- [ ] Migrate IceBar to presentation API:
+- [x] Migrate IceBar to presentation API:
   - hidden section item source
   - visible/alwaysHidden sources
   - temporary suppression behavior via projector/overlay
   - loading state gating via presentation state
-- [ ] Migrate LayoutBar to presentation API:
+- [x] Migrate LayoutBar to presentation API:
   - visible section includes visible off-screen items
   - other sections remain direct/projected as intended
-- [ ] Migrate Search to presentation API:
+- [x] Migrate Search to presentation API:
   - `hasItems`
   - section listings
   - tag lookup (`searchIndexByTag` or projector aggregate)
-- [ ] Migrate settings pane gating (`hasDisplayableItems`) to presentation API
-- [ ] Migrate image capture target selection to projector (if not already moved
+- [x] Migrate settings pane gating (`hasDisplayableItems`) to presentation API
+- [x] Migrate image capture target selection to projector (if not already moved
   in Phase 8)
-- [ ] Add/update tests for presentation-state derivation consistency across
+- [x] Add/update tests for presentation-state derivation consistency across
   surfaces
-- [ ] Remove direct UI reliance on legacy off-screen helper methods where
+- [x] Remove direct UI reliance on legacy off-screen helper methods where
   migrated
 - [ ] Run manual consistency checks across IceBar/Search/Layout/settings on same
   snapshot scenarios
 
 Exit criteria:
 
-- [ ] Consumer behavior comes from projector/presentation state
-- [ ] Legacy `itemCache` helper semantics are no longer primary for UI
+- [x] Consumer behavior comes from projector/presentation state
+- [x] Legacy `itemCache` helper semantics are no longer primary for UI
 - [ ] Off-screen and suppression behavior remains consistent across surfaces
 
 ### Phase 8 TODO: Image Coverage API + Capture Cleanup

@@ -250,6 +250,9 @@ enum TemporaryExposureEvent {
     /// Updates reducer visibility observations from a snapshot refresh.
     case observedSnapshot(ObservedMenuBarSnapshot)
 
+    /// Indicates a temporary show move succeeded and the item is now exposed.
+    case didMoveToTemporaryPosition(tag: MenuBarItemTag)
+
     /// Marks sessions as waiting on the normal rehide timer.
     case rehideTimerScheduled(tags: Set<MenuBarItemTag>)
 
@@ -286,4 +289,7 @@ enum TemporaryExposureEffect: Equatable {
 
     /// Cancel queued immediate rehide for the given tags.
     case cancelImmediateRehide(Set<MenuBarItemTag>)
+
+    /// Request a forced cache/snapshot refresh after a temporary-show move.
+    case requestForcedSnapshotRefresh(after: Duration)
 }

@@ -204,6 +204,74 @@ final class TemporaryExposureReducerTests: XCTestCase {
             )
         )
     }
+
+    func testDidMoveToTemporaryPositionRequestsForcedSnapshotRefresh() {
+        let tag = MenuBarItemTag.named("forced-refresh")
+        var state = TemporaryExposureCoordinatorState()
+
+        state = reducer.reduce(
+            state: state,
+            event: .requestShow(
+                tag: tag,
+                originSection: .hidden,
+                returnDestination: returnDestination(anchor: .named("anchor"))
+            )
+        )
+        .state
+
+        state.sessions[tag]?.phase = .movingToTemporaryPosition
+
+        let reduction = reducer.reduce(
+            state: state,
+            event: .didMoveToTemporaryPosition(tag: tag)
+        )
+
+        XCTAssertEqual(reduction.state.sessions[tag]?.phase, .exposed)
+        XCTAssertTrue(
+            reduction.effects.contains(
+                .requestForcedSnapshotRefresh(after: .milliseconds(200))
+            )
+        )
+        XCTAssertTrue(reduction.effects.contains(.publishCompatibilityState))
+    }
+
+    func testRehideTimerAndBlockedStateTransitionsUpdateSessionState() {
+        let tag = MenuBarItemTag.named("timer-blocked")
+        var state = TemporaryExposureCoordinatorState()
+
+        state = reducer.reduce(
+            state: state,
+            event: .requestShow(
+                tag: tag,
+                originSection: .visible,
+                returnDestination: returnDestination(anchor: .named("anchor"))
+            )
+        )
+        .state
+
+        state = reducer.reduce(
+            state: state,
+            event: .rehideTimerScheduled(tags: Set([tag]))
+        )
+        .state
+
+        XCTAssertEqual(state.sessions[tag]?.rehideState, .timerScheduled)
+
+        state = reducer.reduce(
+            state: state,
+            event: .rehideBlocked(
+                tags: Set([tag]),
+                blocker: .recentUserInput,
+                priority: .normalTimer
+            )
+        )
+        .state
+
+        XCTAssertEqual(
+            state.sessions[tag]?.rehideState,
+            .blocked(.recentUserInput, priority: .normalTimer)
+        )
+    }
 }
 
 private func returnDestination(

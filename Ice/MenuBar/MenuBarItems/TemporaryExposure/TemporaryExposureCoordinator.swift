@@ -51,6 +51,33 @@ final class TemporaryExposureCoordinator {
         suppressionPolicy.suppressedTags(for: surface, sessions: state.sessions)
     }
 
+    /// Returns whether any temporary exposure sessions are currently tracked.
+    var hasSessions: Bool {
+        !state.sessions.isEmpty
+    }
+
+    /// Returns tags currently queued for immediate rehide work.
+    var immediateRehideTags: Set<MenuBarItemTag> {
+        Set(
+            state.sessions.values.compactMap { session in
+                guard session.phase == .exposed else {
+                    return nil
+                }
+
+                switch session.rehideState {
+                case .immediateQueued:
+                    return session.tag
+                case .blocked(_, let priority),
+                    .inFlight(_, let priority),
+                    .retryScheduled(let priority, _):
+                    return priority == .immediate ? session.tag : nil
+                case .none, .timerScheduled, .correctionInFlight:
+                    return nil
+                }
+            }
+        )
+    }
+
     /// Publishes compatibility state derived from reducer sessions.
     private func publishDerivedCompatibilityState() {
         let nextTags = suppressedTags(for: .iceBar)

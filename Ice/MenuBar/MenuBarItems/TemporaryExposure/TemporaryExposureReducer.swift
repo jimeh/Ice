@@ -58,6 +58,17 @@ struct TemporaryExposureReducer {
             state.sessions[tag] = session
             effects.append(.publishCompatibilityState)
 
+        case .didMoveToTemporaryPosition(let tag):
+            guard var session = state.sessions[tag] else {
+                break
+            }
+            session.phase = .exposed
+            state.sessions[tag] = session
+            effects.append(
+                .requestForcedSnapshotRefresh(after: .milliseconds(200))
+            )
+            effects.append(.publishCompatibilityState)
+
         case .observedSnapshot(let snapshot):
             let observedByTag = Dictionary(
                 uniqueKeysWithValues: snapshot.items.map { ($0.tag, $0) }

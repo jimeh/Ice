@@ -24,6 +24,9 @@ final class MenuBarItemManager: ObservableObject {
     /// Shadow snapshot built in parallel with the legacy cache.
     @Published private(set) var observedSnapshot: ObservedMenuBarSnapshot?
 
+    /// Projected presentation state for UI/capture consumers.
+    @Published private(set) var presentationState = MenuBarPresentationState.empty
+
     /// Logger for the menu bar item manager.
     private nonisolated let logger = Logger.menuBarItemManager
 
@@ -33,8 +36,20 @@ final class MenuBarItemManager: ObservableObject {
     /// Builder for normalized menu bar snapshots.
     private let snapshotBuilder = MenuBarSnapshotBuilder()
 
+    /// Builder for surface-specific presentation state aggregates.
+    private let presentationStateBuilder = MenuBarPresentationStateBuilder()
+
     /// Projector for surface-specific snapshot presentations.
     private let presentationProjector = MenuBarPresentationProjector()
+
+    /// Planner for temporary-show placement.
+    private let temporaryShowPlanner = TemporaryShowPlanner()
+
+    /// Builder for richer return placement metadata.
+    private let returnPlacementPlanBuilder = ReturnPlacementPlanBuilder()
+
+    /// Verifier for temporary return placement and section correction.
+    private let returnPlacementVerifier = ReturnPlacementVerifier()
 
     /// Performer for low-level menu bar item move/click actions.
     private let actionPerformer = MenuBarItemActionPerformer(
@@ -51,55 +66,19 @@ final class MenuBarItemManager: ObservableObject {
         }
     )
 
+    /// Scheduler for temporary exposure timers and serialized rehide work.
+    private let temporaryExposureScheduler = TemporaryExposureScheduler()
+
     #if DEBUG
     /// Comparator for snapshot/legacy parity checks in debug builds.
     private let snapshotParityComparator = MenuBarSnapshotParityComparator()
     #endif
 
     /// Contexts for temporarily shown menu bar items.
-    private var temporarilyShownItemContexts = [TemporarilyShownItemContext]() {
-        didSet {
-            syncTemporarilyShownItemTags()
-        }
-    }
-
-    /// Tags currently being rehidden after temporary display.
-    private var rehideInFlightTags = Set<MenuBarItemTag>() {
-        didSet {
-            syncTemporarilyShownItemTags()
-        }
-    }
-
-    /// Tags for temporarily shown items that should currently be suppressed
-    /// from IceBar because they are shown in the menu bar or waiting
-    /// immediate rehide.
-    private var activeTemporarilyShownTags = Set<MenuBarItemTag>() {
-        didSet {
-            syncTemporarilyShownItemTags()
-        }
-    }
-
-    /// Tags queued for immediate rehide.
-    private var immediateRehideTags = Set<MenuBarItemTag>()
-
-    /// A Boolean value that indicates whether a temporary rehide operation
-    /// is currently running.
-    private var isRehidingTemporarilyShownItems = false
+    private var temporarilyShownItemContexts = [TemporarilyShownItemContext]()
 
     /// Tags of items that are currently temporarily shown.
     @Published private(set) var temporarilyShownItemTags = Set<MenuBarItemTag>()
-
-    /// A timer for rehiding temporarily shown menu bar items.
-    private var rehideTimer: Timer?
-
-    /// Pending task for retrying immediate rehide attempts.
-    private var immediateRehideRetryTask: Task<Void, Never>?
-
-    /// Pending task for post-show visibility refresh.
-    private var temporaryVisibilityRefreshTask: Task<Void, Never>?
-
-    /// Delay before forced post-show visibility refresh.
-    private let temporaryVisibilityRefreshDelay: Duration = .milliseconds(200)
 
     /// Storage for internal observers.
     private var cancellables = Set<AnyCancellable>()
@@ -153,11 +132,6 @@ final class MenuBarItemManager: ObservableObject {
         actionPerformer.lastMoveOccurred(within: duration)
     }
 
-    /// Synchronizes published temporary item tags.
-    private func syncTemporarilyShownItemTags() {
-        temporarilyShownItemTags = temporaryExposureCoordinator.temporarilyShownItemTags
-    }
-
     /// Handles reducer effects emitted by the temporary exposure coordinator.
     private func handleTemporaryExposureEffect(_ effect: TemporaryExposureEffect) {
         switch effect {
@@ -177,6 +151,28 @@ final class MenuBarItemManager: ObservableObject {
                 immediate rehide for tags: \(Array(tags), privacy: .public)
                 """
             )
+        case .requestForcedSnapshotRefresh(let delay):
+            logger.debug(
+                """
+                \(LogPrefix.snapshotRefresh, privacy: .public) Scheduling forced \
+                post-show visibility refresh after \(delay)
+                """
+            )
+            temporaryExposureScheduler.scheduleTimer(
+                .forcedSnapshotRefresh,
+                after: delay
+            ) { [weak self] in
+                guard let self else {
+                    return
+                }
+                logger.debug(
+                    "\(LogPrefix.snapshotRefresh, privacy: .public) Running forced post-show visibility refresh"
+                )
+                await self.cacheItemsRegardless(allowRecentMove: true)
+                logger.debug(
+                    "\(LogPrefix.snapshotRefresh, privacy: .public) Finished forced post-show visibility refresh"
+                )
+            }
         }
     }
 
@@ -209,29 +205,24 @@ final class MenuBarItemManager: ObservableObject {
 
     /// Schedules immediate rehide processing for queued tags.
     private func scheduleImmediateRehideIfNeeded(after delay: Duration? = nil) {
+        let immediateRehideTags = temporaryExposureCoordinator.immediateRehideTags
+
         guard !immediateRehideTags.isEmpty else {
-            immediateRehideRetryTask?.cancel()
-            immediateRehideRetryTask = nil
+            temporaryExposureScheduler.cancelTimer(.immediateRetry)
             return
         }
-        guard !isRehidingTemporarilyShownItems else {
+        guard !temporaryExposureScheduler.isRehideWorkerActive else {
             return
         }
 
         let tags = immediateRehideTags
 
         if let delay {
-            immediateRehideRetryTask?.cancel()
-            immediateRehideRetryTask = Task { [weak self] in
-                do {
-                    try await Task.sleep(for: delay)
-                } catch {
-                    return
-                }
-                guard let self else {
-                    return
-                }
-                await self.rehideTemporarilyShownItems(
+            temporaryExposureScheduler.scheduleTimer(
+                .immediateRetry,
+                after: delay
+            ) { [weak self] in
+                await self?.rehideTemporarilyShownItems(
                     matching: tags,
                     retryInterval: 1
                 )
@@ -239,8 +230,7 @@ final class MenuBarItemManager: ObservableObject {
             return
         }
 
-        immediateRehideRetryTask?.cancel()
-        immediateRehideRetryTask = nil
+        temporaryExposureScheduler.cancelTimer(.immediateRetry)
 
         Task { [weak self] in
             guard let self else {
@@ -250,24 +240,6 @@ final class MenuBarItemManager: ObservableObject {
                 matching: tags,
                 retryInterval: 1
             )
-        }
-    }
-
-    /// Runs a coalesced forced cache refresh after temporary-show moves.
-    private func scheduleTemporaryVisibilityRefresh() {
-        temporaryVisibilityRefreshTask?.cancel()
-        temporaryVisibilityRefreshTask = Task { [weak self] in
-            do {
-                guard let self else {
-                    return
-                }
-                try await Task.sleep(for: self.temporaryVisibilityRefreshDelay)
-                logger.debug("\(LogPrefix.snapshotRefresh, privacy: .public) Running forced post-show visibility refresh")
-                await self.cacheItemsRegardless(allowRecentMove: true)
-                logger.debug("\(LogPrefix.snapshotRefresh, privacy: .public) Finished forced post-show visibility refresh")
-            } catch {
-                self?.logger.debug("\(LogPrefix.snapshotRefresh, privacy: .public) Cancelled/coalesced forced post-show visibility refresh")
-            }
         }
     }
 }
@@ -561,9 +533,6 @@ extension MenuBarItemManager {
             displayID: screenContext.displayID,
             frameOfNotch: screenContext.frameOfNotch
         )
-        var suppressedTempTags = Set<MenuBarItemTag>()
-        var activeVisibleTempTags = Set<MenuBarItemTag>()
-        var queuedImmediateTags = Set<MenuBarItemTag>()
         let snapshotControlItems = MenuBarControlItems(
             hidden: controlItems.hidden,
             alwaysHidden: controlItems.alwaysHidden,
@@ -633,12 +602,10 @@ extension MenuBarItemManager {
                         // Keep temporarily shown items in their original locations
                         // while they are still visibly shown in the menu bar.
                         context.temporarilyShownItems.append((item, temp.returnDestination))
-                        activeVisibleTempTags.insert(temp.tag)
                     } else {
                         // If a hidden-origin item gets pushed off-screen, rehide it
                         // immediately rather than showing it as far-left overflow.
-                        let didQueue = queuedImmediateTags.insert(temp.tag).inserted
-                        if didQueue, isNotchOccluded, let notchRange {
+                        if isNotchOccluded, let notchRange {
                             logger.debug(
                                 """
                                 \(LogPrefix.tempExposure, privacy: .public) \
@@ -652,14 +619,11 @@ extension MenuBarItemManager {
                             )
                         }
                     }
-                    suppressedTempTags.insert(temp.tag)
                     continue
 
                 case .visible:
                     if isActivelyVisible {
                         context.temporarilyShownItems.append((item, temp.returnDestination))
-                        activeVisibleTempTags.insert(temp.tag)
-                        suppressedTempTags.insert(temp.tag)
                         continue
                     }
                     if !isConfirmedNotActivelyVisible {
@@ -671,7 +635,6 @@ extension MenuBarItemManager {
                             \(item.logString, privacy: .public)
                             """
                         )
-                        suppressedTempTags.insert(temp.tag)
                         continue
                     }
                     if isNotchOccluded, let notchRange {
@@ -726,13 +689,9 @@ extension MenuBarItemManager {
             await cacheActor.clearCachedItemWindowIDs() // Ensure next cache isn't skipped.
         }
 
-        let contextTags = Set(temporarilyShownItemContexts.map(\.tag))
-        immediateRehideTags.formUnion(queuedImmediateTags)
-        immediateRehideTags.subtract(activeVisibleTempTags)
-        immediateRehideTags.formIntersection(contextTags)
-
-        suppressedTempTags.formUnion(immediateRehideTags)
-        activeTemporarilyShownTags = suppressedTempTags
+        let suppressedTempTags = temporaryExposureCoordinator.suppressedTags(
+            for: .iceBar
+        )
         scheduleImmediateRehideIfNeeded()
 
         let itemCacheAdapter = LegacyItemCacheAdapter(
@@ -742,6 +701,11 @@ extension MenuBarItemManager {
             temporaryInsertions: context.temporarilyShownItems
         )
         let nextItemCache = itemCacheAdapter.makeItemCache()
+        let nextPresentationState = presentationStateBuilder.build(
+            snapshot: nextObservedSnapshot,
+            projector: presentationProjector,
+            temporarilySuppressedTags: suppressedTempTags
+        )
 
         if observedSnapshot != nextObservedSnapshot {
             observedSnapshot = nextObservedSnapshot
@@ -751,6 +715,12 @@ extension MenuBarItemManager {
                 observed snapshot (items: \(nextObservedSnapshot.items.count, privacy: .public), \
                 diagnostics: \(nextObservedSnapshot.diagnostics.hasIssues, privacy: .public))
                 """
+            )
+        }
+        if presentationState != nextPresentationState {
+            presentationState = nextPresentationState
+            logger.debug(
+                "\(LogPrefix.projector, privacy: .public) Updated menu bar presentation state"
             )
         }
 
@@ -811,6 +781,7 @@ extension MenuBarItemManager {
                     "\(LogPrefix.snapshotRefresh, privacy: .public) Missing control item for hidden section, clearing menu bar item cache"
                 )
                 observedSnapshot = nil
+                presentationState = .empty
                 itemCache = ItemCache(displayID: nil)
                 return
             }
@@ -833,7 +804,7 @@ extension MenuBarItemManager {
     /// arranging them into valid positions if needed.
     func cacheItemsIfNeeded() async {
         let itemWindowIDs = Bridging.getMenuBarWindowList(option: [.itemsOnly, .activeSpace])
-        if !temporarilyShownItemContexts.isEmpty || !immediateRehideTags.isEmpty {
+        if !temporarilyShownItemContexts.isEmpty || temporaryExposureCoordinator.hasSessions {
             await cacheItemsRegardless(itemWindowIDs)
             return
         }
@@ -856,7 +827,9 @@ extension MenuBarItemManager {
             adapter: adapter
         )
         let snapshotMismatches: [MenuBarSnapshotParityComparator.Mismatch]
-        if temporarilyShownItemContexts.isEmpty, immediateRehideTags.isEmpty {
+        if temporarilyShownItemContexts.isEmpty,
+            temporaryExposureCoordinator.immediateRehideTags.isEmpty
+        {
             snapshotMismatches = snapshotParityComparator.compare(
                 legacyCache: legacyCache,
                 snapshot: snapshot
@@ -1030,10 +1003,13 @@ extension MenuBarItemManager {
         let tag: MenuBarItemTag
 
         /// The destination to return the item to.
-        let returnDestination: MoveDestination
+        var returnDestination: MoveDestination
+
+        /// Rich return placement metadata captured when the item was shown.
+        var returnPlacementPlan: ReturnPlacementPlan
 
         /// The section where the item originated before temporary showing.
-        let originSection: MenuBarSection.Name
+        var originSection: MenuBarSection.Name
 
         /// The window of the item's shown interface.
         var shownInterfaceWindow: WindowInfo?
@@ -1066,76 +1042,14 @@ extension MenuBarItemManager {
         init(
             tag: MenuBarItemTag,
             returnDestination: MoveDestination,
+            returnPlacementPlan: ReturnPlacementPlan,
             originSection: MenuBarSection.Name
         ) {
             self.tag = tag
             self.returnDestination = returnDestination
+            self.returnPlacementPlan = returnPlacementPlan
             self.originSection = originSection
         }
-    }
-
-    /// Gets the destination to return the given item to after it is
-    /// temporarily shown.
-    private func getReturnDestination(for item: MenuBarItem, in items: [MenuBarItem]) -> MoveDestination? {
-        guard let index = items.firstIndex(matching: item.tag) else {
-            return nil
-        }
-        if items.indices.contains(index + 1) {
-            return .leftOfItem(items[index + 1])
-        }
-        if items.indices.contains(index - 1) {
-            return .rightOfItem(items[index - 1])
-        }
-        return nil
-    }
-
-    /// Returns the minimum allowed x-position for the left edge of a
-    /// temporarily shown item.
-    private func temporaryShowLeftBoundary(for screen: NSScreen) -> CGFloat {
-        var boundary: CGFloat
-        if let applicationMenuFrame = screen.getApplicationMenuFrame() {
-            boundary = applicationMenuFrame.maxX
-        } else {
-            // Fallback: use 200pt from the left edge as a reasonable estimate
-            // for where app menus might end.
-            let displayBounds = CGDisplayBounds(screen.displayID)
-            boundary = displayBounds.origin.x + 200
-        }
-        if let frameOfNotch = screen.frameOfNotch {
-            boundary = max(boundary, frameOfNotch.maxX + 30)
-        }
-        return boundary + 8
-    }
-
-    /// Returns the target item to place a temporarily shown item to the left
-    /// of, ensuring it should remain clear of app menu/notch boundaries.
-    private func temporaryShowTargetItem(
-        for item: MenuBarItem,
-        in items: [MenuBarItem],
-        on screen: NSScreen
-    ) -> MenuBarItem? {
-        let itemWidth = bestBounds(for: item).width
-        let leftBoundary = temporaryShowLeftBoundary(for: screen)
-
-        let candidates = items
-            .compactMap { candidate -> (item: MenuBarItem, minX: CGFloat)? in
-                guard
-                    candidate.tag != item.tag,
-                    candidate.isOnScreen,
-                    candidate.canBeHidden
-                else {
-                    return nil
-                }
-                return (item: candidate, minX: bestBounds(for: candidate).minX)
-            }
-            .sorted { $0.minX < $1.minX }
-
-        return candidates
-            .first { candidate in
-                let projectedMinX = candidate.minX - itemWidth
-                return projectedMinX >= leftBoundary
-            }?
-            .item
     }
 
     /// Returns the best available bounds for the given item.
@@ -1143,83 +1057,83 @@ extension MenuBarItemManager {
         Bridging.getWindowBounds(for: item.windowID) ?? item.bounds
     }
 
-    /// Returns the current section of the given item in the current
-    /// menu bar ordering.
-    private func section(
-        of item: MenuBarItem,
-        in items: [MenuBarItem]
-    ) -> MenuBarSection.Name? {
-        guard let hiddenControlItem = items.first(matching: .hiddenControlItem) else {
-            return nil
-        }
-
-        let itemBounds = bestBounds(for: item)
-        let hiddenBounds = bestBounds(for: hiddenControlItem)
-
-        if itemBounds.minX >= hiddenBounds.maxX {
-            return .visible
-        }
-
-        if let alwaysHiddenControlItem = items.first(matching: .alwaysHiddenControlItem) {
-            let alwaysHiddenBounds = bestBounds(for: alwaysHiddenControlItem)
-            if itemBounds.maxX <= hiddenBounds.minX &&
-                itemBounds.minX >= alwaysHiddenBounds.maxX
-            {
-                return .hidden
-            }
-            if itemBounds.maxX <= alwaysHiddenBounds.minX {
-                return .alwaysHidden
-            }
-        } else if itemBounds.maxX <= hiddenBounds.minX {
-            return .hidden
-        }
-
-        return nil
-    }
-
-    /// Returns a fallback destination that guarantees placement in the
-    /// specified section, without relying on stale neighbor anchors.
-    private func fallbackDestination(
-        for section: MenuBarSection.Name,
+    /// Converts a relative anchor into a move destination using current items.
+    private func moveDestination(
+        for anchor: RelativeAnchor,
         in items: [MenuBarItem]
     ) -> MoveDestination? {
-        switch section {
-        case .visible:
-            guard let hiddenControlItem = items.first(matching: .hiddenControlItem) else {
-                return nil
-            }
-            return .rightOfItem(hiddenControlItem)
-        case .hidden:
-            guard let hiddenControlItem = items.first(matching: .hiddenControlItem) else {
-                return nil
-            }
-            return .leftOfItem(hiddenControlItem)
-        case .alwaysHidden:
-            if let alwaysHiddenControlItem = items.first(matching: .alwaysHiddenControlItem) {
-                return .leftOfItem(alwaysHiddenControlItem)
-            }
-            guard let hiddenControlItem = items.first(matching: .hiddenControlItem) else {
-                return nil
-            }
-            return .leftOfItem(hiddenControlItem)
+        guard let targetItem = items.first(matching: anchor.targetTag) else {
+            return nil
+        }
+        switch anchor {
+        case .leftOf:
+            return .leftOfItem(targetItem)
+        case .rightOf:
+            return .rightOfItem(targetItem)
         }
     }
 
-    /// Ensures that an item that originated in a hidden section does not
-    /// remain misplaced after temporary rehide operations.
-    private func ensureItemInOriginSection(
+    /// Converts legacy return destination metadata into a move destination.
+    private func moveDestination(
+        for legacyDestination: TemporaryExposureLegacyReturnDestination,
+        in items: [MenuBarItem]
+    ) -> MoveDestination? {
+        guard let targetItem = items.first(matching: legacyDestination.targetTag) else {
+            return nil
+        }
+        switch legacyDestination.position {
+        case .leftOf:
+            return .leftOfItem(targetItem)
+        case .rightOf:
+            return .rightOfItem(targetItem)
+        }
+    }
+
+    /// Resolves the best available return destination from a captured plan.
+    private func resolveReturnDestination(
+        for plan: ReturnPlacementPlan,
+        legacyFallback: MoveDestination,
+        in items: [MenuBarItem]
+    ) -> MoveDestination {
+        if let anchor = returnPlacementVerifier.resolveReturnAnchor(for: plan, in: items),
+            let destination = moveDestination(for: anchor, in: items)
+        {
+            return destination
+        }
+        if let fallbackLegacy = returnPlacementVerifier.resolveFallbackDestination(
+            for: returnPlacementVerifier.fallbackAnchor(for: plan),
+            in: items
+        ), let destination = moveDestination(for: fallbackLegacy, in: items) {
+            return destination
+        }
+        return legacyFallback
+    }
+
+    /// Verifies and corrects return placement using the captured return plan.
+    private func verifyAndCorrectReturnPlacement(
         _ item: MenuBarItem,
-        originSection: MenuBarSection.Name
+        using plan: ReturnPlacementPlan
     ) async throws {
-        guard originSection != .visible else {
+        guard plan.originSection != .visible else {
             return
         }
 
         var items = await MenuBarItem.getMenuBarItems(option: .activeSpace)
-        guard let currentItem = items.first(matching: item.tag) else {
+        let verificationResult = returnPlacementVerifier.verifyPlacement(
+            of: item.tag,
+            expected: plan.originSection,
+            in: items,
+            bestBounds: { bestBounds(for: $0) }
+        )
+
+        switch verificationResult {
+        case .correctSection:
+            return
+
+        case .itemMissing:
             throw EventError.cannotComplete
-        }
-        guard let currentSection = section(of: currentItem, in: items) else {
+
+        case .couldNotClassify:
             logger.warning(
                 """
                 Could not verify section for temporarily shown item after rehide: \
@@ -1227,38 +1141,47 @@ extension MenuBarItemManager {
                 """
             )
             throw EventError.cannotComplete
-        }
-        guard currentSection != originSection else {
-            return
-        }
-        guard let fallback = fallbackDestination(for: originSection, in: items) else {
-            throw EventError.cannotComplete
-        }
 
-        logger.warning(
-            """
-            Correcting misplaced temporary item after rehide: \
-            \(item.logString, privacy: .public), expected: \
-            \(originSection.logString, privacy: .public), actual: \
-            \(currentSection.logString, privacy: .public)
-            """
-        )
+        case .wrongSection(let expected, let actual):
+            guard
+                let currentItem = items.first(matching: item.tag),
+                let fallbackLegacy = returnPlacementVerifier.resolveFallbackDestination(
+                    for: returnPlacementVerifier.fallbackAnchor(for: plan),
+                    in: items
+                ),
+                let fallback = moveDestination(for: fallbackLegacy, in: items)
+            else {
+                throw EventError.cannotComplete
+            }
 
-        try await move(item: currentItem, to: fallback)
-
-        items = await MenuBarItem.getMenuBarItems(option: .activeSpace)
-        guard
-            let updatedItem = items.first(matching: item.tag),
-            section(of: updatedItem, in: items) == originSection
-        else {
-            logger.error(
+            logger.warning(
                 """
-                Failed to restore temporary item to origin section: \
+                Correcting misplaced temporary item after rehide: \
                 \(item.logString, privacy: .public), expected: \
-                \(originSection.logString, privacy: .public)
+                \(expected.logString, privacy: .public), actual: \
+                \(actual.logString, privacy: .public)
                 """
             )
-            throw EventError.cannotComplete
+
+            try await move(item: currentItem, to: fallback)
+
+            items = await MenuBarItem.getMenuBarItems(option: .activeSpace)
+            let correctedResult = returnPlacementVerifier.verifyPlacement(
+                of: item.tag,
+                expected: plan.originSection,
+                in: items,
+                bestBounds: { bestBounds(for: $0) }
+            )
+            guard correctedResult == .correctSection else {
+                logger.error(
+                    """
+                    Failed to restore temporary item to origin section: \
+                    \(item.logString, privacy: .public), expected: \
+                    \(plan.originSection.logString, privacy: .public)
+                    """
+                )
+                throw EventError.cannotComplete
+            }
         }
     }
 
@@ -1278,16 +1201,15 @@ extension MenuBarItemManager {
         logger.debug(
             "\(LogPrefix.rehide, privacy: .public) Running rehide timer for interval: \(interval, format: .fixed, privacy: .public)"
         )
-        rehideTimer?.invalidate()
-        rehideTimer = .scheduledTimer(withTimeInterval: interval, repeats: false) { [weak self] timer in
+        temporaryExposureScheduler.scheduleTimer(
+            .rehide,
+            after: .seconds(interval)
+        ) { [weak self] in
             guard let self else {
-                timer.invalidate()
                 return
             }
             logger.debug("\(LogPrefix.rehide, privacy: .public) Rehide timer fired")
-            Task {
-                await self.rehideTemporarilyShownItems()
-            }
+            await self.rehideTemporarilyShownItems()
         }
     }
 
@@ -1310,20 +1232,60 @@ extension MenuBarItemManager {
         }
 
         var items = await MenuBarItem.getMenuBarItems(option: .activeSpace)
+        let originSection = temporaryOriginSection(for: item.tag)
+        guard let returnPlacementPlan = returnPlacementPlanBuilder.build(
+            for: item,
+            in: items,
+            originSection: originSection
+        ) else {
+            logger.error("No return placement plan for \(item.logString, privacy: .public)")
+            return
+        }
 
-        guard let destination = getReturnDestination(for: item, in: items) else {
+        let destination: MoveDestination?
+        if
+            let anchor = returnPlacementVerifier.resolveReturnAnchor(
+                for: returnPlacementPlan,
+                in: items
+            ),
+            let resolvedDestination = moveDestination(for: anchor, in: items)
+        {
+            destination = resolvedDestination
+        } else if
+            let fallbackLegacy = returnPlacementVerifier.resolveFallbackDestination(
+                for: returnPlacementVerifier.fallbackAnchor(for: returnPlacementPlan),
+                in: items
+            ),
+            let resolvedDestination = moveDestination(for: fallbackLegacy, in: items)
+        {
+            destination = resolvedDestination
+        } else {
+            destination = nil
+        }
+
+        guard let destination else {
             logger.error("No return destination for \(item.logString, privacy: .public)")
             return
         }
 
-        let originSection = temporaryOriginSection(for: item.tag)
+        let temporaryShowScreenContext = MenuBarScreenContext(
+            displayID: screen.displayID,
+            screenFrame: screen.frame,
+            frameOfNotch: screen.frameOfNotch,
+            applicationMenuFrame: screen.getApplicationMenuFrame()
+        )
 
         // Remove all items up to and including the hidden control item.
         if let index = items.firstIndex(matching: .hiddenControlItem) {
             items.removeSubrange(...index)
         }
 
-        guard let targetItem = temporaryShowTargetItem(for: item, in: items, on: screen) else {
+        guard let temporaryShowPlan = temporaryShowPlanner.plan(
+            for: item,
+            among: items,
+            screenContext: temporaryShowScreenContext,
+            bestBounds: { bestBounds(for: $0) }
+        ), let targetItem = items.first(matching: temporaryShowPlan.anchorTag) else {
             logger.warning("Not enough room to show \(item.logString, privacy: .public)")
             let alert = NSAlert()
             alert.messageText = "Not enough room to show \"\(item.displayName)\""
@@ -1339,7 +1301,12 @@ extension MenuBarItemManager {
         logger.debug("\(LogPrefix.tempExposure, privacy: .public) Temporarily showing \(item.logString, privacy: .public)")
 
         do {
-            try await move(item: item, to: .leftOfItem(targetItem))
+            switch temporaryShowPlan.placement {
+            case .leftOf:
+                try await move(item: item, to: .leftOfItem(targetItem))
+            case .rightOf:
+                try await move(item: item, to: .rightOfItem(targetItem))
+            }
         } catch {
             logger.error("Error showing item: \(error, privacy: .public)")
             return
@@ -1349,11 +1316,15 @@ extension MenuBarItemManager {
         let newContextToAppend: TemporarilyShownItemContext?
         if let existingContext = temporarilyShownItemContexts.first(where: { $0.tag == item.tag }) {
             context = existingContext
+            context.returnDestination = destination
+            context.returnPlacementPlan = returnPlacementPlan
+            context.originSection = originSection
             newContextToAppend = nil
         } else {
             let newContext = TemporarilyShownItemContext(
                 tag: item.tag,
                 returnDestination: destination,
+                returnPlacementPlan: returnPlacementPlan,
                 originSection: originSection
             )
             context = newContext
@@ -1367,15 +1338,16 @@ extension MenuBarItemManager {
                 returnDestination: destination.temporaryExposureLegacyReturnDestination
             )
         )
+        temporaryExposureCoordinator.send(
+            .didMoveToTemporaryPosition(tag: item.tag)
+        )
         if let newContextToAppend {
             temporarilyShownItemContexts.append(newContextToAppend)
         }
 
-        immediateRehideTags.remove(item.tag)
-        activeTemporarilyShownTags.insert(item.tag)
-        scheduleTemporaryVisibilityRefresh()
+        scheduleImmediateRehideIfNeeded()
 
-        rehideTimer?.invalidate()
+        temporaryExposureScheduler.cancelTimer(.rehide)
         defer {
             runRehideTimer()
         }
@@ -1427,20 +1399,27 @@ extension MenuBarItemManager {
         matching targetTags: Set<MenuBarItemTag>?,
         retryInterval: TimeInterval
     ) async {
+        guard temporaryExposureScheduler.runRehideWorker({ [weak self] in
+            await self?.rehideTemporarilyShownItemsWorker(
+                matching: targetTags,
+                retryInterval: retryInterval
+            )
+        }) else {
+            return
+        }
+    }
+
+    /// Rehide worker implementation serialized by ``TemporaryExposureScheduler``.
+    private func rehideTemporarilyShownItemsWorker(
+        matching targetTags: Set<MenuBarItemTag>?,
+        retryInterval: TimeInterval
+    ) async {
         guard let appState else {
             logger.error("Missing AppState, so not rehiding")
             return
         }
 
-        guard !isRehidingTemporarilyShownItems else {
-            return
-        }
-
         guard !temporarilyShownItemContexts.isEmpty else {
-            if let targetTags {
-                immediateRehideTags.subtract(targetTags)
-                activeTemporarilyShownTags.subtract(targetTags)
-            }
             return
         }
 
@@ -1480,10 +1459,6 @@ extension MenuBarItemManager {
         }
 
         guard !contextsToRehide.isEmpty else {
-            if let targetTags {
-                immediateRehideTags.subtract(targetTags)
-                activeTemporarilyShownTags.subtract(targetTags)
-            }
             return
         }
 
@@ -1497,9 +1472,7 @@ extension MenuBarItemManager {
             )
         }
         var shouldScheduleImmediateRehide = true
-        isRehidingTemporarilyShownItems = true
         defer {
-            isRehidingTemporarilyShownItems = false
             if shouldScheduleImmediateRehide {
                 scheduleImmediateRehideIfNeeded()
             }
@@ -1547,10 +1520,6 @@ extension MenuBarItemManager {
         temporaryExposureCoordinator.send(
             .rehideWorkerStarted(targets: currentTags, priority: rehidePriority)
         )
-        rehideInFlightTags.formUnion(currentTags)
-        defer {
-            rehideInFlightTags.subtract(currentTags)
-        }
 
         let items = await MenuBarItem.getMenuBarItems(option: .activeSpace)
         var failedContexts = [TemporarilyShownItemContext]()
@@ -1574,16 +1543,18 @@ extension MenuBarItemManager {
                 guard let item = items.first(matching: context.tag) else {
                     throw EventError.cannotComplete
                 }
-                try await move(item: item, to: context.returnDestination)
-                try await ensureItemInOriginSection(
+                let returnDestination = resolveReturnDestination(
+                    for: context.returnPlacementPlan,
+                    legacyFallback: context.returnDestination,
+                    in: items
+                )
+                try await move(item: item, to: returnDestination)
+                try await verifyAndCorrectReturnPlacement(
                     item,
-                    originSection: context.originSection
+                    using: context.returnPlacementPlan
                 )
                 temporaryExposureCoordinator.send(.didRehide(tag: context.tag))
                 context.rehideAttempts = 0
-                rehideInFlightTags.remove(context.tag)
-                immediateRehideTags.remove(context.tag)
-                activeTemporarilyShownTags.remove(context.tag)
             } catch {
                 temporaryExposureCoordinator.send(
                     .didFailRehide(tag: context.tag, priority: rehidePriority)
@@ -1624,8 +1595,6 @@ extension MenuBarItemManager {
                 temporaryExposureCoordinator.send(
                     .rehideRetryScheduled(tags: failedTags, priority: .immediate)
                 )
-                immediateRehideTags.formUnion(failedTags)
-                activeTemporarilyShownTags.formUnion(failedTags)
                 scheduleImmediateRehideIfNeeded(after: .seconds(retryInterval))
             }
         }
@@ -1644,9 +1613,6 @@ extension MenuBarItemManager {
             )
             temporarilyShownItemContexts.remove(at: index)
         }
-        immediateRehideTags.remove(tag)
-        activeTemporarilyShownTags.remove(tag)
-        rehideInFlightTags.remove(tag)
         scheduleImmediateRehideIfNeeded()
     }
 }

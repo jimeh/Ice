@@ -79,17 +79,18 @@ final class LayoutBarContainer: NSView {
         var c = Set<AnyCancellable>()
 
         if let appState {
-            appState.itemManager.$itemCache
+            appState.itemManager.$presentationState
                 .removeDuplicates()
-                .sink { [weak self] cache in
+                .sink { [weak self] presentationState in
                     guard let self else {
                         return
                     }
-                    if section == .visible {
-                        setArrangedViews(items: cache.visibleItemsIncludingOffScreen())
-                    } else {
-                        setArrangedViews(items: cache.managedItems(for: section))
-                    }
+                    setArrangedViews(
+                        items: presentationState.items(
+                            for: .layoutBar,
+                            section: section
+                        )
+                    )
                 }
                 .store(in: &c)
 

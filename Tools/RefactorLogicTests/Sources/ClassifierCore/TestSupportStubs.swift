@@ -60,3 +60,15 @@ final class MenuBarSection {
         case alwaysHidden
     }
 }
+
+extension Collection where Element == MenuBarItem {
+    func firstIndex(matching tag: MenuBarItemTag) -> Index? {
+        firstIndex { $0.tag == tag }
+    }
+}
+
+extension Sequence where Element == MenuBarItem {
+    func first(matching tag: MenuBarItemTag) -> MenuBarItem? {
+        first { $0.tag == tag }
+    }
+}
